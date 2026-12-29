@@ -104,7 +104,7 @@ export async function optionalAuth(req, _res, next) {
       }
     }
   } catch {
-    // Ignore invalid/expired token for optional auth routes
+    // Ignore errors for optional auth
   }
   return next();
 }

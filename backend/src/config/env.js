@@ -17,12 +17,23 @@ const env = {
   clientUrl: process.env.CLIENT_URL || "http://localhost:5173",
   jwtSecret: jwtSecretFromEnv || (nodeEnv === "development" ? randomBytes(32).toString("hex") : ""),
   authCookieName: "booknest_session",
+  refreshCookieName: "booknest_refresh",
+  accessTokenTtl: process.env.ACCESS_TOKEN_TTL?.trim() || "1h",
+  refreshTokenTtl: process.env.REFRESH_TOKEN_TTL?.trim() || "7d",
   razorpayKeyId: process.env.RAZORPAY_KEY_ID?.trim() || "",
   razorpayKeySecret: process.env.RAZORPAY_KEY_SECRET?.trim() || "",
   razorpayWebhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET?.trim() || "",
   stripePublishableKey: process.env.STRIPE_PUBLISHABLE_KEY?.trim() || "",
   stripeSecretKey: process.env.STRIPE_SECRET_KEY?.trim() || "",
   stripeWebhookSecret: process.env.STRIPE_WEBHOOK_SECRET?.trim() || "",
+  smtpHost: process.env.SMTP_HOST?.trim() || "",
+  smtpPort: Number(process.env.SMTP_PORT) || 587,
+  smtpUser: process.env.SMTP_USER?.trim() || "",
+  smtpPass: process.env.SMTP_PASS?.trim() || "",
+  smtpFrom: process.env.SMTP_FROM?.trim() || "BookNest <no-reply@booknest.local>",
+  googleEmailWebhookUrl: process.env.GOOGLE_EMAIL_WEBHOOK_URL?.trim() || "",
+  googleEmailWebhookSecret: process.env.GOOGLE_EMAIL_WEBHOOK_SECRET?.trim() || "",
+  firebaseProjectId: process.env.FIREBASE_PROJECT_ID?.trim() || "",
 };
 
 export default env;

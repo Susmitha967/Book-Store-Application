@@ -35,16 +35,30 @@ const cartItemSchema = new mongoose.Schema(
   { _id: false }
 );
 
+const sessionSchema = new mongoose.Schema(
+  {
+    tokenHash: { type: String, required: true },
+    remember: { type: Boolean, default: false },
+    expiresAt: { type: Date, required: true },
+    createdAt: { type: Date, default: Date.now },
+  },
+  { _id: false }
+);
+
 const userSchema = new mongoose.Schema(
   {
     name: { type: String, required: true, trim: true, maxlength: 100 },
     email: { type: String, required: true, unique: true, lowercase: true, trim: true, maxlength: 254 },
     phone: { type: String, trim: true, maxlength: 30, default: "" },
-    passwordHash: { type: String, required: true, select: false },
+    passwordHash: { type: String, required: false, select: false },
+    authProvider: { type: String, enum: ["local", "google"], default: "local" },
+    googleUid: { type: String, trim: true, default: "" },
     role: { type: String, required: true, enum: ["customer", "seller", "admin"], default: "customer" },
+    isActive: { type: Boolean, default: true },
     addresses: { type: [addressSchema], default: [] },
     passwordResetTokenHash: { type: String, select: false },
     passwordResetExpiresAt: { type: Date, select: false },
+    sessions: { type: [sessionSchema], default: [], select: false },
     sellerApplication: { type: sellerApplicationSchema, default: undefined },
     wishlist: [{ type: mongoose.Schema.Types.ObjectId, ref: "Book" }],
     cart: { type: [cartItemSchema], default: [] },

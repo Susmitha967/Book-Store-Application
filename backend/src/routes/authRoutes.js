@@ -15,6 +15,8 @@ import {
   revokeAllUserSessions,
   revokeCurrentSession,
 } from "../utils/sessionHelper.js";
+import { sendEmail } from "../utils/mailer.js";
+import { verifyFirebaseIdToken } from "../utils/firebaseAdmin.js";
 
 const router = Router();
 const passwordMinLength = 8;
@@ -123,8 +125,17 @@ router.post("/login", async (req, res, next) => {
     }
 
     const user = await User.findOne({ email: email.trim().toLowerCase() }).select("+passwordHash");
-    if (!user || !(await bcrypt.compare(password, user.passwordHash))) {
+    if (!user) {
       return next(new AppError("Email or password is incorrect.", 401));
+    }
+    if (!user.passwordHash) {
+      return next(new AppError("This account uses Google Sign-In. Please continue with Google.", 400));
+    }
+    if (!(await bcrypt.compare(password, user.passwordHash))) {
+      return next(new AppError("Email or password is incorrect.", 401));
+    }
+    if (user.isActive === false) {
+      return next(new AppError("Your account has been deactivated. Contact support.", 403));
     }
 
     const session = await createSessionAndSetCookie(req, res, user, { remember: remember === true });
@@ -137,6 +148,67 @@ router.post("/login", async (req, res, next) => {
     });
   } catch (error) {
     next(error);
+  }
+});
+
+router.post("/google", async (req, res, next) => {
+  try {
+    const { idToken } = req.body || {};
+    if (typeof idToken !== "string" || !idToken.trim()) {
+      return next(new AppError("Firebase ID token is required.", 400));
+    }
+
+    const decoded = await verifyFirebaseIdToken(idToken.trim());
+    const email = typeof decoded.email === "string" ? decoded.email.trim().toLowerCase() : "";
+    if (!email) {
+      return next(new AppError("Google account did not provide an email address.", 400));
+    }
+
+    let user = await User.findOne({ email });
+    if (!user) {
+      const displayName =
+        typeof decoded.name === "string" && decoded.name.trim()
+          ? decoded.name.trim().slice(0, 100)
+          : email.split("@")[0];
+
+      user = await User.create({
+        name: displayName,
+        email,
+        authProvider: "google",
+        googleUid: decoded.uid || "",
+        role: "customer",
+      });
+
+      try {
+        await Notification.create({
+          user: user._id,
+          type: "welcome",
+          title: "Welcome to BookNest",
+          message: "Your customer account is ready via Google Sign-In.",
+        });
+      } catch (notificationError) {
+        console.error(`Welcome notification failed for ${user.email}: ${notificationError.message}`);
+      }
+    } else {
+      if (user.isActive === false) {
+        return next(new AppError("Your account has been deactivated. Contact support.", 403));
+      }
+      if (!user.googleUid && decoded.uid) {
+        user.googleUid = decoded.uid;
+        await user.save();
+      }
+    }
+
+    const session = await createSessionAndSetCookie(req, res, user, { remember: true });
+    res.status(200).json({
+      success: true,
+      data: {
+        user: userResponse(user),
+        session: formatSession(session, session._id.toString()),
+      },
+    });
+  } catch (error) {
+    handleUserError(error, next);
   }
 });
 
@@ -215,11 +287,18 @@ router.patch("/password", requireAuth, async (req, res, next) => {
     }
 
     const user = await User.findById(req.user.id).select("+passwordHash");
-    if (!user || !(await bcrypt.compare(currentPassword, user.passwordHash))) {
+    if (!user) {
+      return next(new AppError("Account not found.", 404));
+    }
+    if (!user.passwordHash) {
+      return next(new AppError("This account uses Google Sign-In and does not have a local password.", 400));
+    }
+    if (!(await bcrypt.compare(currentPassword, user.passwordHash))) {
       return next(new AppError("Current password is incorrect.", 401));
     }
 
     user.passwordHash = await bcrypt.hash(newPassword, 12);
+    user.sessions = [];
     await user.save();
     await revokeAllUserSessions(user._id, { exceptSessionId: req.sessionId });
     const session = await createSessionAndSetCookie(req, res, user, { remember: req.session?.remember === true });
@@ -252,10 +331,19 @@ router.post("/forgot-password", async (req, res, next) => {
       user.passwordResetExpiresAt = new Date(Date.now() + resetTokenTtlMs);
       await user.save();
 
+      const resetUrl = `${env.clientUrl}/reset-password?token=${rawToken}`;
+      await sendEmail({
+        to: user.email,
+        subject: "BookNest — Password Reset Request",
+        text: `Hi ${user.name},\n\nReset your BookNest password using this link (valid for 15 minutes):\n${resetUrl}\n\nReset Token: ${rawToken}\n\nIf you did not request this, you can ignore this email.`,
+        html: `<p>Hi ${user.name},</p><p>Reset your BookNest password using the link below (valid for 15 minutes):</p><p><a href="${resetUrl}">${resetUrl}</a></p><p>Reset Token: <code>${rawToken}</code></p>`,
+        meta: { type: "password_reset", resetUrl, token: rawToken },
+      });
+
       if (env.nodeEnv !== "production") {
         devResetData = {
           resetToken: rawToken,
-          resetUrl: `${env.clientUrl}/reset-password?token=${rawToken}`,
+          resetUrl,
           expiresAt: user.passwordResetExpiresAt.toISOString(),
         };
       }
@@ -293,6 +381,7 @@ router.post("/reset-password", async (req, res, next) => {
     user.passwordHash = await bcrypt.hash(password, 12);
     user.passwordResetTokenHash = undefined;
     user.passwordResetExpiresAt = undefined;
+    user.sessions = [];
     await user.save();
     await revokeAllUserSessions(user._id);
     const session = await createSessionAndSetCookie(req, res, user);
@@ -421,6 +510,31 @@ router.delete("/addresses/:addressId", requireAuth, async (req, res, next) => {
     });
   } catch (error) {
     handleUserError(error, next);
+  }
+});
+
+router.post("/refresh", requireAuth, async (req, res, next) => {
+  try {
+    const user = await User.findById(req.user.id);
+    if (!user) {
+      return next(new AppError("Account not found.", 404));
+    }
+    const oldSessionId = req.sessionId;
+    const session = await createSessionAndSetCookie(req, res, user, {
+      remember: req.session?.remember === true,
+    });
+    if (oldSessionId) {
+      await Session.updateOne({ _id: oldSessionId }, { $set: { revokedAt: new Date() } });
+    }
+    res.status(200).json({
+      success: true,
+      data: {
+        user: userResponse(user),
+        session: formatSession(session, session._id.toString()),
+      },
+    });
+  } catch (error) {
+    next(error);
   }
 });
 

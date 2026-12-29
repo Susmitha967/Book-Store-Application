@@ -5,6 +5,7 @@ import Icon from "../components/Icon.jsx";
 import booknestMark from "../assets/booknest-mark.svg";
 import { formatCurrency } from "../utils/currency.js";
 import { loadRazorpayScript } from "../utils/razorpay.js";
+import { signInWithGooglePopup } from "../utils/firebaseAuth.js";
 
 function PasswordInput({ id, label, autoComplete, value, onChange, minLength }) {
   const [visible, setVisible] = useState(false);
@@ -40,6 +41,8 @@ function PasswordInput({ id, label, autoComplete, value, onChange, minLength }) 
 function AuthPage({ mode }) {
   const isSignup = mode === "signup";
   const isForgot = mode === "forgot";
+  const isReset = mode === "reset";
+  const resetTokenFromUrl = isReset ? new URLSearchParams(window.location.search).get("token") || "" : "";
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [feedback, setFeedback] = useState(null);
@@ -48,17 +51,55 @@ function AuthPage({ mode }) {
   async function handleSubmit(event) {
     event.preventDefault();
 
-    if (isSignup && password !== confirmPassword) {
+    if ((isSignup || isReset) && password !== confirmPassword) {
       setFeedback({ type: "error", message: "Those passwords do not match. Please try again." });
       return;
     }
 
+    const formData = new FormData(event.currentTarget);
+
     if (isForgot) {
-      setFeedback({ type: "info", message: "Password reset is not available yet. Please contact the store administrator." });
+      setBusy(true);
+      setFeedback(null);
+      try {
+        const data = await requestBookApi("/api/auth/forgot-password", {
+          method: "POST",
+          body: { email: formData.get("email") },
+        });
+        setFeedback({
+          type: "info",
+          message: data.message || "If an account exists for that email, a password reset link has been sent.",
+        });
+      } catch (error) {
+        setFeedback({ type: "error", message: error instanceof Error ? error.message : "Could not send reset link." });
+      } finally {
+        setBusy(false);
+      }
       return;
     }
 
-    const formData = new FormData(event.currentTarget);
+    if (isReset) {
+      const token = String(formData.get("token") || resetTokenFromUrl).trim();
+      if (!token) {
+        setFeedback({ type: "error", message: "Reset token is missing. Open the link from your email again." });
+        return;
+      }
+      setBusy(true);
+      setFeedback(null);
+      try {
+        await requestBookApi("/api/auth/reset-password", {
+          method: "POST",
+          body: { token, password },
+        });
+        window.location.assign("/");
+      } catch (error) {
+        setFeedback({ type: "error", message: error instanceof Error ? error.message : "Could not reset password." });
+      } finally {
+        setBusy(false);
+      }
+      return;
+    }
+
     const body = {
       email: formData.get("email"),
       password,
@@ -71,6 +112,26 @@ function AuthPage({ mode }) {
       window.location.assign("/");
     } catch (error) {
       setFeedback({ type: "error", message: error instanceof Error ? error.message : "Could not sign in." });
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  async function handleGoogleSignIn() {
+    setBusy(true);
+    setFeedback(null);
+    try {
+      const idToken = await signInWithGooglePopup();
+      await requestBookApi("/api/auth/google", {
+        method: "POST",
+        body: { idToken },
+      });
+      window.location.assign("/");
+    } catch (error) {
+      setFeedback({
+        type: "error",
+        message: error instanceof Error ? error.message : "Google Sign-In failed.",
+      });
     } finally {
       setBusy(false);
     }
@@ -97,7 +158,7 @@ function AuthPage({ mode }) {
         <section className="auth-story" aria-label="BookNest reading note">
           <div className="auth-story-copy">
             <p className="eyebrow"><Icon name="sparkle" size={17} /> Your next chapter starts here</p>
-            <h1>{isSignup ? "Make a little room for reading." : isForgot ? "A fresh start is just around the page." : "Welcome back to your bookshelf."}</h1>
+            <h1>{isSignup ? "Make a little room for reading." : isForgot || isReset ? "A fresh start is just around the page." : "Welcome back to your bookshelf."}</h1>
             <p>Keep your favorite stories close, and find new ones whenever you need them.</p>
           </div>
           <div className="auth-story-image" role="img" aria-label="A stack of books in a quiet reading space">
@@ -115,8 +176,8 @@ function AuthPage({ mode }) {
         <section className="auth-panel" aria-labelledby="auth-title">
           <div className="auth-panel-heading">
             <p className="eyebrow">Your BookNest account</p>
-            <h2 id="auth-title">{isSignup ? "Create your account" : isForgot ? "Reset your password" : "Welcome back"}</h2>
-            <p>{isSignup ? "A favorite bookshop, just for you." : isForgot ? "Enter your email and we’ll send you a link to get back in." : "Sign in to pick up where your next story begins."}</p>
+            <h2 id="auth-title">{isSignup ? "Create your account" : isForgot ? "Reset your password" : isReset ? "Choose a new password" : "Welcome back"}</h2>
+            <p>{isSignup ? "A favorite bookshop, just for you." : isForgot ? "Enter your email and we’ll send you a link to get back in." : isReset ? "Enter your new password below to regain access to your account." : "Sign in to pick up where your next story begins."}</p>
           </div>
 
           <form className="auth-form" onSubmit={handleSubmit}>
@@ -133,28 +194,43 @@ function AuthPage({ mode }) {
                 />
               </label>
             )}
-            <label className="auth-field" htmlFor="email">
-              <span>Email address</span>
-              <input
-                id="email"
-                name="email"
-                type="email"
-                autoComplete="email"
-                placeholder="you@example.com"
-                required
-              />
-            </label>
+            {!isReset && (
+              <label className="auth-field" htmlFor="email">
+                <span>Email address</span>
+                <input
+                  id="email"
+                  name="email"
+                  type="email"
+                  autoComplete="email"
+                  placeholder="you@example.com"
+                  required
+                />
+              </label>
+            )}
+
+            {isReset && !resetTokenFromUrl && (
+              <label className="auth-field" htmlFor="reset-token">
+                <span>Reset token</span>
+                <input
+                  id="reset-token"
+                  name="token"
+                  type="text"
+                  placeholder="Paste the token from your email"
+                  required
+                />
+              </label>
+            )}
 
             {!isForgot && <PasswordInput
               id={`password-${mode}`}
-              label="Password"
-              autoComplete={isSignup ? "new-password" : "current-password"}
+              label={isReset ? "New password" : "Password"}
+              autoComplete={isSignup || isReset ? "new-password" : "current-password"}
               value={password}
               onChange={(event) => setPassword(event.target.value)}
               minLength={8}
             />}
 
-            {isSignup && (
+            {(isSignup || isReset) && (
               <PasswordInput
                 id="confirm-password"
                 label="Confirm password"
@@ -165,7 +241,7 @@ function AuthPage({ mode }) {
               />
             )}
 
-            {!isSignup && !isForgot && (
+            {!isSignup && !isForgot && !isReset && (
               <label className="auth-checkbox">
                 <input type="checkbox" name="remember" />
                 <span>Keep me signed in</span>
@@ -173,9 +249,31 @@ function AuthPage({ mode }) {
             )}
 
             <button type="submit" className="auth-submit" disabled={busy}>
-              {busy ? "Please wait…" : isSignup ? "Create account" : isForgot ? "Send reset link" : "Sign in"}
+              {busy ? "Please wait…" : isSignup ? "Create account" : isForgot ? "Send reset link" : isReset ? "Update password" : "Sign in"}
               <span aria-hidden="true">→</span>
             </button>
+
+            {!isForgot && !isReset && (
+              <>
+                <div className="auth-divider" aria-hidden="true">
+                  <span>or</span>
+                </div>
+                <button
+                  type="button"
+                  className="auth-google-btn"
+                  onClick={handleGoogleSignIn}
+                  disabled={busy}
+                >
+                  <svg width="18" height="18" viewBox="0 0 24 24" aria-hidden="true">
+                    <path fill="#4285F4" d="M23.745 12.27c0-.7-.06-1.4-.19-2.07H12v4.51h6.6c-.29 1.52-1.14 2.82-2.4 3.68v3.05h3.88c2.27-2.09 3.665-5.17 3.665-9.17Z" />
+                    <path fill="#34A853" d="M12 24c3.24 0 5.95-1.08 7.93-2.91l-3.88-3.05c-1.08.72-2.45 1.16-4.05 1.16-3.12 0-5.77-2.11-6.72-4.96H1.29v3.14C3.26 21.3 7.31 24 12 24Z" />
+                    <path fill="#FBBC05" d="M5.28 14.24c-.24-.72-.38-1.49-.38-2.24s.14-1.52.38-2.24V6.62H1.29C.47 8.24 0 10.06 0 12s.47 3.76 1.29 5.38l3.99-3.14Z" />
+                    <path fill="#EA4335" d="M12 4.75c1.77 0 3.35.61 4.6 1.8l3.42-3.42C17.95 1.19 15.24 0 12 0 7.31 0 3.26 2.7 1.29 6.62l3.99 3.14c.95-2.85 3.6-4.96 6.72-4.96Z" />
+                  </svg>
+                  <span>Continue with Google</span>
+                </button>
+              </>
+            )}
 
             {feedback && (
               <p className={`auth-feedback ${feedback.type}`} role={feedback.type === "error" ? "alert" : "status"}>
@@ -185,12 +283,12 @@ function AuthPage({ mode }) {
           </form>
 
           <p className="auth-switch">
-            {isForgot ? "Remembered your password?" : isSignup ? "Already have an account?" : "New to BookNest?"}{" "}
-            <a href={isForgot ? "/login" : isSignup ? "/login" : "/signup"}>
-              {isForgot ? "Sign in" : isSignup ? "Sign in" : "Create an account"}
+            {isForgot || isReset ? "Remembered your password?" : isSignup ? "Already have an account?" : "New to BookNest?"}{" "}
+            <a href={isForgot || isReset ? "/login" : isSignup ? "/login" : "/signup"}>
+              {isForgot || isReset ? "Sign in" : isSignup ? "Sign in" : "Create an account"}
             </a>
           </p>
-          {!isSignup && !isForgot && <p className="auth-switch auth-forgot"><a href="/forgot-password">Forgot your password?</a></p>}
+          {!isSignup && !isForgot && !isReset && <p className="auth-switch auth-forgot"><a href="/forgot-password">Forgot your password?</a></p>}
           <p className="auth-privacy">Your details stay yours. We’ll only use them to make your bookshop experience better.</p>
         </section>
       </main>
@@ -426,6 +524,20 @@ function CheckoutDrawer({
                 <span>Pay when your books arrive</span>
               </span>
               <span className="payment-badge cod-badge">COD</span>
+            </label>
+            <label className="payment-option">
+              <input
+                type="radio"
+                name="paymentMethod"
+                value="razorpay"
+                checked={paymentMethod === "razorpay"}
+                onChange={() => setPaymentMethod("razorpay")}
+              />
+              <span className="payment-option-copy">
+                <strong>Pay online (Razorpay)</strong>
+                <span>UPI, cards, netbanking &amp; wallets</span>
+              </span>
+              <span className="payment-badge">Razorpay</span>
             </label>
           </fieldset>
 
@@ -1683,7 +1795,29 @@ export default function App() {
   const [paymentConfig, setPaymentConfig] = useState(null);
   const [storePolicy, setStorePolicy] = useState(DEFAULT_STORE_POLICY);
   const pathname = window.location.pathname.replace(/\/+$/, "") || "/";
-  const authMode = pathname === "/signup" ? "signup" : pathname === "/login" ? "login" : pathname === "/forgot-password" ? "forgot" : null;
+
+  useEffect(() => {
+    if (!user?.id) return undefined;
+    const refreshIntervalMs = 55 * 60 * 1000;
+    const timer = window.setInterval(async () => {
+      try {
+        await requestBookApi("/api/auth/refresh", { method: "POST", body: {} });
+      } catch {
+        // Transparent refresh in requireAuth will handle subsequent requests if needed
+      }
+    }, refreshIntervalMs);
+    return () => window.clearInterval(timer);
+  }, [user?.id]);
+  const authMode =
+    pathname === "/signup"
+      ? "signup"
+      : pathname === "/login"
+        ? "login"
+        : pathname === "/forgot-password"
+          ? "forgot"
+          : pathname === "/reset-password"
+            ? "reset"
+            : null;
   const role = user?.role || "customer";
   const cartCount = cart.reduce((total, item) => total + item.quantity, 0);
   const unreadNotifications = notifications.filter((notification) => !notification.readAt).length;
