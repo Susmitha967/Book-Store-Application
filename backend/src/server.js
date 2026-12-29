@@ -5,6 +5,9 @@ import { connectDatabase, disconnectDatabase } from "./config/db.js";
 let server;
 
 async function startServer() {
+  if (env.jwtSecret.length < 32) {
+    throw new Error("JWT_SECRET must contain at least 32 characters.");
+  }
   await connectDatabase();
 
   server = app.listen(env.port, () => {
