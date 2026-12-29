@@ -7,6 +7,7 @@ import env from "./config/env.js";
 import healthRoutes from "./routes/healthRoutes.js";
 import authRoutes from "./routes/authRoutes.js";
 import bookRoutes from "./routes/bookRoutes.js";
+import categoryRoutes from "./routes/categoryRoutes.js";
 import userRoutes from "./routes/userRoutes.js";
 import sellerApplicationRoutes from "./routes/sellerApplicationRoutes.js";
 import wishlistRoutes from "./routes/wishlistRoutes.js";
@@ -36,6 +37,7 @@ if (env.nodeEnv === "development") {
 app.use("/api", healthRoutes);
 app.use("/api/auth", authRoutes);
 app.use("/api/books", bookRoutes);
+app.use("/api/categories", categoryRoutes);
 app.use("/api/users", userRoutes);
 app.use("/api/seller-applications", sellerApplicationRoutes);
 app.use("/api/wishlist", wishlistRoutes);
