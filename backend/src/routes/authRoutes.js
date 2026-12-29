@@ -1,16 +1,23 @@
 import { Router } from "express";
 import { createHash, randomBytes } from "node:crypto";
+import mongoose from "mongoose";
 import bcrypt from "bcryptjs";
-import jwt from "jsonwebtoken";
 import env from "../config/env.js";
 import AppError from "../utils/AppError.js";
 import User from "../models/User.js";
+import Session from "../models/Session.js";
 import Notification from "../models/Notification.js";
 import { requireAuth } from "../middleware/auth.js";
+import {
+  clearSessionCookie,
+  createSessionAndSetCookie,
+  formatSession,
+  revokeAllUserSessions,
+  revokeCurrentSession,
+} from "../utils/sessionHelper.js";
 
 const router = Router();
 const passwordMinLength = 8;
-const sessionMaxAge = 30 * 24 * 60 * 60 * 1000;
 const resetTokenTtlMs = 15 * 60 * 1000;
 
 function isValidPassword(password) {
@@ -38,21 +45,6 @@ function formatAddress(addr) {
     country: addr.country || "India",
     isDefault: Boolean(addr.isDefault),
   };
-}
-
-function setSessionCookie(res, user, { remember = false } = {}) {
-  const token = jwt.sign(
-    { sub: user._id.toString() },
-    env.jwtSecret,
-    { expiresIn: remember ? "30d" : "1d" }
-  );
-  res.cookie(env.authCookieName, token, {
-    httpOnly: true,
-    secure: env.nodeEnv === "production",
-    sameSite: "lax",
-    ...(remember ? { maxAge: sessionMaxAge } : {}),
-    path: "/",
-  });
 }
 
 function userResponse(user) {
@@ -97,7 +89,7 @@ router.post("/signup", async (req, res, next) => {
       passwordHash,
       role: "customer",
     });
-    setSessionCookie(res, user);
+    const session = await createSessionAndSetCookie(req, res, user);
     let notificationWarning = "";
     try {
       await Notification.create({
@@ -110,7 +102,14 @@ router.post("/signup", async (req, res, next) => {
       notificationWarning = "Account created, but the welcome notification could not be saved.";
       console.error(`Welcome notification creation failed for ${user.email}: ${notificationError.message}`);
     }
-    res.status(201).json({ success: true, data: { user: userResponse(user), notificationWarning } });
+    res.status(201).json({
+      success: true,
+      data: {
+        user: userResponse(user),
+        session: formatSession(session, session._id.toString()),
+        notificationWarning,
+      },
+    });
   } catch (error) {
     handleUserError(error, next);
   }
@@ -128,15 +127,27 @@ router.post("/login", async (req, res, next) => {
       return next(new AppError("Email or password is incorrect.", 401));
     }
 
-    setSessionCookie(res, user, { remember: remember === true });
-    res.status(200).json({ success: true, data: { user: userResponse(user) } });
+    const session = await createSessionAndSetCookie(req, res, user, { remember: remember === true });
+    res.status(200).json({
+      success: true,
+      data: {
+        user: userResponse(user),
+        session: formatSession(session, session._id.toString()),
+      },
+    });
   } catch (error) {
     next(error);
   }
 });
 
 router.get("/me", requireAuth, (req, res) => {
-  res.status(200).json({ success: true, data: { user: req.user } });
+  res.status(200).json({
+    success: true,
+    data: {
+      user: req.user,
+      session: req.session,
+    },
+  });
 });
 
 router.patch("/me", requireAuth, async (req, res, next) => {
@@ -210,8 +221,16 @@ router.patch("/password", requireAuth, async (req, res, next) => {
 
     user.passwordHash = await bcrypt.hash(newPassword, 12);
     await user.save();
-    setSessionCookie(res, user);
-    res.status(200).json({ success: true, message: "Password updated successfully." });
+    await revokeAllUserSessions(user._id, { exceptSessionId: req.sessionId });
+    const session = await createSessionAndSetCookie(req, res, user, { remember: req.session?.remember === true });
+    if (req.sessionId) {
+      await Session.updateOne({ _id: req.sessionId }, { $set: { revokedAt: new Date() } });
+    }
+    res.status(200).json({
+      success: true,
+      message: "Password updated and other sessions signed out.",
+      data: { session: formatSession(session, session._id.toString()) },
+    });
   } catch (error) {
     next(error);
   }
@@ -275,12 +294,15 @@ router.post("/reset-password", async (req, res, next) => {
     user.passwordResetTokenHash = undefined;
     user.passwordResetExpiresAt = undefined;
     await user.save();
-
-    setSessionCookie(res, user);
+    await revokeAllUserSessions(user._id);
+    const session = await createSessionAndSetCookie(req, res, user);
     res.status(200).json({
       success: true,
       message: "Password has been reset successfully.",
-      data: { user: userResponse(user) },
+      data: {
+        user: userResponse(user),
+        session: formatSession(session, session._id.toString()),
+      },
     });
   } catch (error) {
     next(error);
@@ -402,13 +424,85 @@ router.delete("/addresses/:addressId", requireAuth, async (req, res, next) => {
   }
 });
 
-router.post("/logout", (_req, res) => {
-  res.clearCookie(env.authCookieName, {
-    httpOnly: true,
-    secure: env.nodeEnv === "production",
-    sameSite: "lax",
-    path: "/",
-  });
+router.get("/sessions", requireAuth, async (req, res, next) => {
+  try {
+    const sessions = await Session.find({
+      user: req.user.id,
+      revokedAt: null,
+      expiresAt: { $gt: new Date() },
+    })
+      .sort({ lastActiveAt: -1, createdAt: -1 })
+      .lean();
+
+    res.status(200).json({
+      success: true,
+      data: sessions.map((session) => formatSession(session, req.sessionId)),
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post("/sessions/revoke-others", requireAuth, async (req, res, next) => {
+  try {
+    const revokedCount = await revokeAllUserSessions(req.user.id, { exceptSessionId: req.sessionId });
+    res.status(200).json({
+      success: true,
+      message: revokedCount > 0 ? `Signed out of ${revokedCount} other device(s).` : "No other active sessions found.",
+      data: { revokedCount },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post("/sessions/revoke-all", requireAuth, async (req, res, next) => {
+  try {
+    const revokedCount = await revokeAllUserSessions(req.user.id);
+    clearSessionCookie(res);
+    res.status(200).json({
+      success: true,
+      message: "Signed out of all devices.",
+      data: { revokedCount },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.delete("/sessions/:sessionId", requireAuth, async (req, res, next) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.sessionId)) {
+      return next(new AppError("Invalid session ID.", 400));
+    }
+
+    const session = await Session.findOneAndUpdate(
+      { _id: req.params.sessionId, user: req.user.id, revokedAt: null },
+      { $set: { revokedAt: new Date() } },
+      { new: true }
+    ).lean();
+
+    if (!session) {
+      return next(new AppError("Session not found or already signed out.", 404));
+    }
+
+    const signedOutCurrent = req.params.sessionId === req.sessionId;
+    if (signedOutCurrent) {
+      clearSessionCookie(res);
+    }
+
+    res.status(200).json({
+      success: true,
+      data: { revokedSessionId: req.params.sessionId, signedOutCurrent },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post("/logout", async (req, res) => {
+  await revokeCurrentSession(req);
+  clearSessionCookie(res);
   res.status(200).json({ success: true });
 });
 

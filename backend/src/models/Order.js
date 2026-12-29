@@ -13,6 +13,22 @@ const orderItemSchema = new mongoose.Schema(
   { _id: false }
 );
 
+const returnRequestSchema = new mongoose.Schema(
+  {
+    status: {
+      type: String,
+      enum: ["none", "requested", "approved", "rejected", "completed"],
+      default: "none",
+    },
+    reason: { type: String, trim: true, maxlength: 120, default: "" },
+    note: { type: String, trim: true, maxlength: 500, default: "" },
+    requestedAt: { type: Date, default: null },
+    resolvedAt: { type: Date, default: null },
+    resolutionNote: { type: String, trim: true, maxlength: 500, default: "" },
+  },
+  { _id: false }
+);
+
 const orderSchema = new mongoose.Schema(
   {
     orderNumber: { type: String, required: true, unique: true },
@@ -30,15 +46,28 @@ const orderSchema = new mongoose.Schema(
     paymentMethod: { type: String, required: true, enum: ["cod", "razorpay", "stripe"], default: "cod" },
     paymentStatus: { type: String, required: true, enum: ["pending", "paid", "failed", "refunded"], default: "pending" },
     razorpayOrderId: { type: String, trim: true, default: "" },
+    stripeSessionId: { type: String, trim: true, default: "" },
     paymentId: { type: String, trim: true, default: "" },
+    deliveredAt: { type: Date, default: null },
+    returnWindowDays: { type: Number, default: 7, min: 1, max: 30 },
+    returnRequest: { type: returnRequestSchema, default: () => ({ status: "none" }) },
     status: {
       type: String,
       required: true,
-      enum: ["pending", "confirmed", "processing", "packed", "shipped", "delivered", "cancelled"],
+      enum: ["pending", "confirmed", "processing", "packed", "shipped", "delivered", "cancelled", "returned"],
       default: "processing",
     },
   },
   { timestamps: true }
+);
+
+orderSchema.index(
+  { razorpayOrderId: 1 },
+  { unique: true, partialFilterExpression: { razorpayOrderId: { $gt: "" } } }
+);
+orderSchema.index(
+  { stripeSessionId: 1 },
+  { unique: true, partialFilterExpression: { stripeSessionId: { $gt: "" } } }
 );
 
 export default mongoose.models.Order || mongoose.model("Order", orderSchema);

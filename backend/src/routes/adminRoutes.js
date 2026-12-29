@@ -39,7 +39,7 @@ router.get("/payments", async (req, res, next) => {
 
     const orders = await Order.find(filter)
       .sort({ createdAt: -1 })
-      .select("orderNumber customerName customerEmail paymentMethod paymentStatus razorpayOrderId paymentId total status createdAt")
+      .select("orderNumber customerName customerEmail paymentMethod paymentStatus razorpayOrderId stripeSessionId paymentId total status createdAt")
       .lean();
 
     res.status(200).json({
@@ -52,6 +52,7 @@ router.get("/payments", async (req, res, next) => {
         paymentMethod: o.paymentMethod,
         paymentStatus: o.paymentStatus,
         razorpayOrderId: o.razorpayOrderId || "",
+        stripeSessionId: o.stripeSessionId || "",
         paymentId: o.paymentId || "",
         amount: o.total,
         orderStatus: o.status,

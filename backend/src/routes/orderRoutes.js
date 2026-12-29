@@ -7,14 +7,33 @@ import Order from "../models/Order.js";
 import { requireAuth, requireRole } from "../middleware/auth.js";
 import {
   createOrderWithInventory,
+  ESTIMATED_DELIVERY_DAYS,
+  FREE_SHIPPING_THRESHOLD,
+  isReturnEligible,
   orderResponse,
   restoreInventory,
+  RETURN_REASONS,
+  RETURN_WINDOW_DAYS,
+  STANDARD_SHIPPING_FEE,
 } from "../utils/checkoutHelper.js";
 import { sendOrderNotificationEmail } from "../utils/mailer.js";
 
 const router = Router();
-const VALID_STATUSES = ["pending", "confirmed", "processing", "packed", "shipped", "delivered", "cancelled"];
+const VALID_STATUSES = ["pending", "confirmed", "processing", "packed", "shipped", "delivered", "cancelled", "returned"];
 const CANCELLABLE_STATUSES = ["pending", "confirmed", "processing"];
+
+router.get("/policy", (_req, res) => {
+  res.status(200).json({
+    success: true,
+    data: {
+      freeShippingThreshold: FREE_SHIPPING_THRESHOLD,
+      standardShippingFee: STANDARD_SHIPPING_FEE,
+      estimatedDeliveryDays: ESTIMATED_DELIVERY_DAYS,
+      returnWindowDays: RETURN_WINDOW_DAYS,
+      returnReasons: RETURN_REASONS,
+    },
+  });
+});
 
 router.get("/mine", requireAuth, async (req, res, next) => {
   try {
@@ -113,6 +132,9 @@ router.get("/:id/invoice", requireAuth, async (req, res, next) => {
     doc.text(`Order Number: ${order.orderNumber}`);
     doc.text(`Order Date: ${new Date(order.createdAt).toLocaleDateString("en-IN")}`);
     doc.text(`Payment Method: ${order.paymentMethod.toUpperCase()} (${order.paymentStatus})`);
+    if (order.paymentId) {
+      doc.text(`Payment Reference: ${order.paymentId}`);
+    }
     doc.text(`Order Status: ${order.status}`);
 
     doc.moveDown(1);
@@ -147,6 +169,11 @@ router.get("/:id/invoice", requireAuth, async (req, res, next) => {
     }
     doc.moveDown(0.3);
     doc.fontSize(12).text(`Grand Total: INR ${order.total.toFixed(2)}`, { align: "right" });
+
+    doc.moveDown(1.5);
+    doc.fontSize(9).fillColor("#555555");
+    doc.text(`Delivery Policy: Standard delivery is INR ${STANDARD_SHIPPING_FEE.toFixed(2)} (Free on orders of INR ${FREE_SHIPPING_THRESHOLD.toFixed(2)} or more). Estimated delivery: ${ESTIMATED_DELIVERY_DAYS}.`);
+    doc.text(`Return Policy: Eligible for return within ${order.returnWindowDays || RETURN_WINDOW_DAYS} days of delivery if you are not satisfied with your order.`);
 
     doc.end();
   } catch (error) {
@@ -225,74 +252,155 @@ router.post("/:id/cancel", requireAuth, async (req, res, next) => {
   }
 });
 
-router.get("/:id/invoice", requireAuth, async (req, res, next) => {
+router.post("/:id/return", requireAuth, async (req, res, next) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) {
       return next(new AppError("Invalid order ID.", 400));
     }
 
-    const order = await Order.findById(req.params.id).lean();
+    const reason = typeof req.body?.reason === "string" ? req.body.reason.trim() : "";
+    const note = typeof req.body?.note === "string" ? req.body.note.trim().slice(0, 500) : "";
+
+    if (!reason || reason.length > 120) {
+      return next(new AppError("Please select a valid reason for the return.", 400));
+    }
+
+    const order = await Order.findById(req.params.id);
     if (!order) {
       return next(new AppError("Order not found.", 404));
     }
 
-    const isOwner = order.customer.toString() === req.user.id;
-    const isSeller =
-      req.user.role === "seller" &&
-      order.items.some((item) => item.sellerId?.toString() === req.user.id);
-    const isAdmin = req.user.role === "admin";
-
-    if (!isOwner && !isSeller && !isAdmin) {
-      return next(new AppError("You do not have permission to download this invoice.", 403));
+    if (order.customer.toString() !== req.user.id) {
+      return next(new AppError("You do not have permission to request a return for this order.", 403));
     }
 
-    const doc = new PDFDocument({ margin: 50, size: "A4" });
-    res.setHeader("Content-Type", "application/pdf");
-    res.setHeader("Content-Disposition", `attachment; filename="invoice-${order.orderNumber}.pdf"`);
-    doc.pipe(res);
-
-    doc.fontSize(20).text("BookNest — Tax Invoice", { align: "left" });
-    doc.moveDown(0.5);
-    doc.fontSize(10).fillColor("#444444");
-    doc.text(`Order Number: ${order.orderNumber}`);
-    doc.text(`Order Date: ${new Date(order.createdAt).toLocaleDateString("en-IN")}`);
-    doc.text(`Payment Method: ${order.paymentMethod.toUpperCase()} (${order.paymentStatus})`);
-    doc.text(`Order Status: ${order.status}`);
-
-    doc.moveDown(1);
-    doc.fillColor("#000000").fontSize(12).text("Billing & Shipping Details");
-    doc.fontSize(10).fillColor("#333333");
-    doc.text(order.customerName);
-    doc.text(order.customerEmail);
-    doc.text(`Phone: ${order.phone}`);
-    doc.text(order.address);
-
-    doc.moveDown(1.2);
-    doc.fillColor("#000000").fontSize(12).text("Order Items");
-    doc.moveDown(0.4);
-
-    doc.fontSize(10);
-    for (const item of order.items) {
-      const lineTotal = (item.price * item.quantity).toFixed(2);
-      doc.text(
-        `${item.title} (${item.author}) — ISBN: ${item.isbn} | Qty: ${item.quantity} x INR ${item.price.toFixed(2)} = INR ${lineTotal}`
-      );
-      doc.moveDown(0.25);
+    if (order.status !== "delivered") {
+      return next(new AppError("Returns can only be requested after the order has been delivered.", 409));
     }
 
-    doc.moveDown(1);
-    doc.fontSize(10).text(`Subtotal: INR ${order.subtotal.toFixed(2)}`, { align: "right" });
-    doc.text(`Shipping: INR ${order.shipping.toFixed(2)}`, { align: "right" });
-    if (order.discount > 0) {
-      doc.text(
-        `Discount${order.couponCode ? ` (${order.couponCode})` : ""}: -INR ${order.discount.toFixed(2)}`,
-        { align: "right" }
-      );
+    if (order.returnRequest?.status && order.returnRequest.status !== "none") {
+      return next(new AppError(`A return request already exists for this order (${order.returnRequest.status}).`, 409));
     }
-    doc.moveDown(0.3);
-    doc.fontSize(12).text(`Grand Total: INR ${order.total.toFixed(2)}`, { align: "right" });
 
-    doc.end();
+    if (!isReturnEligible(order)) {
+      const windowDays = order.returnWindowDays || RETURN_WINDOW_DAYS;
+      return next(new AppError(`The ${windowDays}-day return window for this order has expired.`, 409));
+    }
+
+    order.returnRequest = {
+      status: "requested",
+      reason,
+      note,
+      requestedAt: new Date(),
+      resolvedAt: null,
+      resolutionNote: "",
+    };
+    await order.save();
+
+    Notification.create({
+      user: order.customer,
+      type: "order",
+      title: "Return requested",
+      message: `Your return request for order ${order.orderNumber} has been submitted (${reason}).`,
+      relatedId: order._id,
+    }).catch(() => {});
+
+    sendOrderNotificationEmail({
+      to: order.customerEmail,
+      subject: `BookNest Return Request Received — ${order.orderNumber}`,
+      text: `Hi ${order.customerName}, we received your return request for order ${order.orderNumber}. Reason: ${reason}. Our team will review it shortly.`,
+    }).catch(() => {});
+
+    res.status(200).json({ success: true, data: { order: orderResponse(order) } });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.patch("/:id/return", requireAuth, requireRole("admin"), async (req, res, next) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return next(new AppError("Invalid order ID.", 400));
+    }
+
+    const action = typeof req.body?.action === "string" ? req.body.action.trim() : "";
+    const resolutionNote = typeof req.body?.resolutionNote === "string" ? req.body.resolutionNote.trim().slice(0, 500) : "";
+
+    if (!["approve", "reject", "complete"].includes(action)) {
+      return next(new AppError("Action must be approve, reject, or complete.", 400));
+    }
+
+    const order = await Order.findById(req.params.id);
+    if (!order) {
+      return next(new AppError("Order not found.", 404));
+    }
+
+    if (!order.returnRequest || !["requested", "approved"].includes(order.returnRequest.status)) {
+      return next(new AppError("This order does not have an active return request to review.", 409));
+    }
+
+    const now = new Date();
+    let message = "";
+
+    if (action === "approve") {
+      order.returnRequest.status = "approved";
+      order.returnRequest.resolvedAt = now;
+      order.returnRequest.resolutionNote = resolutionNote;
+      message = `Your return request for order ${order.orderNumber} was approved. Pickup details will follow.`;
+    } else if (action === "reject") {
+      order.returnRequest.status = "rejected";
+      order.returnRequest.resolvedAt = now;
+      order.returnRequest.resolutionNote = resolutionNote;
+      message = `Your return request for order ${order.orderNumber} was not approved.${resolutionNote ? ` Note: ${resolutionNote}` : ""}`;
+    } else if (action === "complete") {
+      order.returnRequest.status = "completed";
+      order.returnRequest.resolvedAt = now;
+      order.returnRequest.resolutionNote = resolutionNote;
+      const wasReturned = order.status === "returned";
+      order.status = "returned";
+      if (order.paymentStatus === "paid") {
+        order.paymentStatus = "refunded";
+      }
+      await order.save();
+      if (!wasReturned) {
+        await restoreInventory(order.items);
+      }
+      message = `Return completed for order ${order.orderNumber}.${order.paymentStatus === "refunded" ? " Your refund has been marked as refunded." : ""}`;
+
+      Notification.create({
+        user: order.customer,
+        type: "order",
+        title: "Return completed",
+        message,
+        relatedId: order._id,
+      }).catch(() => {});
+
+      sendOrderNotificationEmail({
+        to: order.customerEmail,
+        subject: `BookNest Return Completed — ${order.orderNumber}`,
+        text: `Hi ${order.customerName}, ${message}`,
+      }).catch(() => {});
+
+      return res.status(200).json({ success: true, data: { order: orderResponse(order) } });
+    }
+
+    await order.save();
+
+    Notification.create({
+      user: order.customer,
+      type: "order",
+      title: `Return ${order.returnRequest.status}`,
+      message,
+      relatedId: order._id,
+    }).catch(() => {});
+
+    sendOrderNotificationEmail({
+      to: order.customerEmail,
+      subject: `BookNest Return Update — ${order.orderNumber}`,
+      text: `Hi ${order.customerName}, ${message}`,
+    }).catch(() => {});
+
+    res.status(200).json({ success: true, data: { order: orderResponse(order) } });
   } catch (error) {
     next(error);
   }
@@ -318,12 +426,15 @@ router.patch("/:id/status", requireAuth, requireRole("admin"), async (req, res, 
 
     const previousStatus = existing.status;
     existing.status = req.body.status;
-    if (req.body.status === "cancelled" && existing.paymentStatus === "paid") {
+    if (req.body.status === "delivered" && !existing.deliveredAt) {
+      existing.deliveredAt = new Date();
+    }
+    if ((req.body.status === "cancelled" || req.body.status === "returned") && existing.paymentStatus === "paid") {
       existing.paymentStatus = "refunded";
     }
     await existing.save();
 
-    if (previousStatus !== "cancelled" && existing.status === "cancelled") {
+    if (previousStatus !== req.body.status && (req.body.status === "cancelled" || req.body.status === "returned") && !["cancelled", "returned"].includes(previousStatus)) {
       await restoreInventory(existing.items);
     }
 

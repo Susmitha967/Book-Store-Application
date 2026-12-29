@@ -21,7 +21,7 @@ A full-stack **MERN** (MongoDB, Express, React, Node.js) web application that al
 9. **Shopping Cart:** Add, update, and remove books from the cart.
 10. **Wishlist:** Save favorite books for future purchases.
 11. **Checkout System:** Place orders with delivery address and order summary.
-12. **Payment Integration:** Support Cash on Delivery (COD) and online payment extensions.
+12. **Payment Integration:** Support online payments through Razorpay and Stripe, plus Cash on Delivery (COD).
 13. **Order Management:** View order history and track order status.
 14. **Inventory Management:** Track stock availability and automatically update quantities after purchases.
 15. **Ratings & Reviews:** Allow customers to rate and review purchased books.
@@ -131,4 +131,17 @@ The authentication API provides `POST /api/auth/signup`, `POST /api/auth/login`,
 
 The frontend reads the catalog from the API; it does not keep a second book list. Profiles, seller applications, wishlists, reviews, notifications, coupons, and orders are stored in MongoDB. Customers can review books and save wishlists, while admins can manage coupons and order status from the dashboard. Sellers only manage their own books and see orders containing their listings.
 
-Checkout currently supports cash on delivery. `POST /api/orders/cod` creates the order using current database prices and stock, and `GET /api/orders/mine` returns the signed-in customer's or seller's orders. Online payment processing is not enabled.
+Checkout supports **Cash on Delivery (COD)**, **Razorpay**, and **Stripe**. `POST /api/orders/cod` creates COD orders using current database prices and stock. Online payments use `GET /api/payments/config`, `POST /api/payments/razorpay/order`, `POST /api/payments/razorpay/verify`, `POST /api/payments/razorpay/webhook`, `POST /api/payments/stripe/session`, `POST /api/payments/stripe/verify`, and `POST /api/payments/stripe/webhook`. `GET /api/orders/mine` returns the signed-in customer's or seller's orders, and admins can review and filter all payments at `GET /api/admin/payments`.
+
+To enable live online payments, configure the Razorpay and/or Stripe keys in `backend/.env` (see `backend/.env.example`):
+
+```env
+RAZORPAY_KEY_ID=
+RAZORPAY_KEY_SECRET=
+RAZORPAY_WEBHOOK_SECRET=
+STRIPE_PUBLISHABLE_KEY=
+STRIPE_SECRET_KEY=
+STRIPE_WEBHOOK_SECRET=
+```
+
+Online payment methods stay disabled in checkout until their real gateway keys are configured — orders are never marked as `paid` without verified gateway confirmation (HMAC signature + Razorpay API check, or Stripe Checkout Session verification).

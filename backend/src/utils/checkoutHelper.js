@@ -10,6 +10,30 @@ import { sendOrderNotificationEmail } from "./mailer.js";
 
 export const FREE_SHIPPING_THRESHOLD = 4675;
 export const STANDARD_SHIPPING_FEE = 466.57;
+export const ESTIMATED_DELIVERY_DAYS = "3–5 business days";
+export const RETURN_WINDOW_DAYS = 7;
+export const RETURN_REASONS = [
+  "Damaged book or packaging",
+  "Wrong item received",
+  "Missing pages or print defect",
+  "Not as described",
+  "Changed my mind",
+];
+
+export function getReturnDeadline(order) {
+  if (order.status !== "delivered") return null;
+  const baseDate = order.deliveredAt || order.updatedAt || order.createdAt;
+  if (!baseDate) return null;
+  const windowDays = order.returnWindowDays || RETURN_WINDOW_DAYS;
+  return new Date(new Date(baseDate).getTime() + windowDays * 24 * 60 * 60 * 1000);
+}
+
+export function isReturnEligible(order) {
+  if (order.status !== "delivered") return false;
+  if (order.returnRequest?.status && order.returnRequest.status !== "none") return false;
+  const deadline = getReturnDeadline(order);
+  return Boolean(deadline && deadline.getTime() >= Date.now());
+}
 
 export function calculateCouponDiscount(coupon, subtotal) {
   if (!coupon) return 0;
@@ -180,7 +204,20 @@ export function orderResponse(order) {
     paymentMethod: order.paymentMethod,
     paymentStatus: order.paymentStatus,
     razorpayOrderId: order.razorpayOrderId || "",
+    stripeSessionId: order.stripeSessionId || "",
     paymentId: order.paymentId || "",
+    deliveredAt: order.deliveredAt || null,
+    returnWindowDays: order.returnWindowDays || RETURN_WINDOW_DAYS,
+    returnDeadline: getReturnDeadline(order)?.toISOString() || null,
+    returnEligible: isReturnEligible(order),
+    returnRequest: {
+      status: order.returnRequest?.status || "none",
+      reason: order.returnRequest?.reason || "",
+      note: order.returnRequest?.note || "",
+      requestedAt: order.returnRequest?.requestedAt || null,
+      resolvedAt: order.returnRequest?.resolvedAt || null,
+      resolutionNote: order.returnRequest?.resolutionNote || "",
+    },
     status: order.status,
     createdAt: order.createdAt,
   };
@@ -195,6 +232,7 @@ export async function createOrderWithInventory({
   paymentStatus = "pending",
   status = "processing",
   razorpayOrderId = "",
+  stripeSessionId = "",
   paymentId = "",
   clearCart = false,
 }) {
@@ -218,6 +256,7 @@ export async function createOrderWithInventory({
       paymentMethod,
       paymentStatus,
       razorpayOrderId,
+      stripeSessionId,
       paymentId,
       status,
     });
@@ -279,6 +318,14 @@ export async function createOrderWithInventory({
   } catch (error) {
     await restoreInventory(decremented);
     if (error.code === 11000) {
+      if (razorpayOrderId) {
+        const existing = await Order.findOne({ razorpayOrderId }).lean();
+        if (existing) return { order: orderResponse(existing), notification: null, notificationWarning: "", duplicate: true };
+      }
+      if (stripeSessionId) {
+        const existing = await Order.findOne({ stripeSessionId }).lean();
+        if (existing) return { order: orderResponse(existing), notification: null, notificationWarning: "", duplicate: true };
+      }
       throw new AppError("Could not create a unique order number. Please retry.", 503);
     }
     throw error;

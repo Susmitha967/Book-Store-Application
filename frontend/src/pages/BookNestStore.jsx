@@ -4,6 +4,7 @@ import BookCoverArt from "../components/BookCoverArt.jsx";
 import Icon from "../components/Icon.jsx";
 import booknestMark from "../assets/booknest-mark.svg";
 import { formatCurrency } from "../utils/currency.js";
+import { loadRazorpayScript } from "../utils/razorpay.js";
 
 function PasswordInput({ id, label, autoComplete, value, onChange, minLength }) {
   const [visible, setVisible] = useState(false);
@@ -213,29 +214,66 @@ function CheckoutDrawer({
   customer,
   busy,
   error,
+  paymentConfig,
+  storePolicy,
 }) {
   const [couponCode, setCouponCode] = useState("");
-  const [couponPercent, setCouponPercent] = useState(0);
+  const [couponDiscount, setCouponDiscount] = useState({ type: "percentage", percent: 0, flatAmount: 0 });
   const [couponMessage, setCouponMessage] = useState("");
   const [couponBusy, setCouponBusy] = useState(false);
-  const discountedTotal = total - subtotal * couponPercent / 100;
+  const methods = paymentConfig?.methods || {
+    cod: { enabled: true, mode: "live" },
+    razorpay: { enabled: false, mode: "unconfigured" },
+    stripe: { enabled: false, mode: "unconfigured" },
+  };
+  const [paymentMethod, setPaymentMethod] = useState("cod");
+
+  useEffect(() => {
+    if (paymentMethod === "razorpay" && !methods.razorpay?.enabled) {
+      setPaymentMethod(methods.stripe?.enabled ? "stripe" : "cod");
+    } else if (paymentMethod === "stripe" && !methods.stripe?.enabled) {
+      setPaymentMethod(methods.razorpay?.enabled ? "razorpay" : "cod");
+    }
+  }, [methods.razorpay?.enabled, methods.stripe?.enabled, paymentMethod]);
+
+  const discountAmount = couponDiscount.type === "flat"
+    ? Math.min(subtotal, couponDiscount.flatAmount || 0)
+    : Math.round(subtotal * (couponDiscount.percent || 0)) / 100;
+  const discountedTotal = Math.max(0, Math.round((total - discountAmount) * 100) / 100);
 
   async function applyCoupon() {
     const code = couponCode.trim().toUpperCase();
     setCouponBusy(true);
     setCouponMessage("");
     try {
-      const data = await requestBookApi("/api/coupons/validate", { method: "POST", body: { code } });
-      setCouponCode(data.data.coupon.code);
-      setCouponPercent(data.data.coupon.percent);
-      setCouponMessage(`${data.data.coupon.code} applied — ${data.data.coupon.percent}% off your books.`);
+      const data = await requestBookApi("/api/coupons/validate", {
+        method: "POST",
+        body: { code, subtotal },
+      });
+      const coupon = data.data.coupon;
+      setCouponCode(coupon.code);
+      if (coupon.discountType === "flat") {
+        setCouponDiscount({ type: "flat", percent: 0, flatAmount: Number(coupon.flatAmount) || 0 });
+        setCouponMessage(`${coupon.code} applied — ${formatCurrency(coupon.flatAmount)} off your books.`);
+      } else {
+        setCouponDiscount({ type: "percentage", percent: Number(coupon.percent) || 0, flatAmount: 0 });
+        setCouponMessage(`${coupon.code} applied — ${coupon.percent}% off your books.`);
+      }
     } catch (requestError) {
-      setCouponPercent(0);
+      setCouponDiscount({ type: "percentage", percent: 0, flatAmount: 0 });
       setCouponMessage(requestError instanceof Error ? requestError.message : "That coupon is not valid.");
     } finally {
       setCouponBusy(false);
     }
   }
+
+  const submitLabel = busy
+    ? "Processing…"
+    : paymentMethod === "razorpay"
+      ? `Pay ${formatCurrency(discountedTotal)} with Razorpay`
+      : paymentMethod === "stripe"
+        ? `Pay ${formatCurrency(discountedTotal)} with Stripe`
+        : "Place COD order";
 
   return (
     <div className="drawer-overlay">
@@ -249,7 +287,7 @@ function CheckoutDrawer({
           <button type="button" className="drawer-close" onClick={onClose} aria-label="Close shopping bag">×</button>
         </div>
 
-        <form className="checkout-form" onSubmit={onSubmit}>
+        <form className="checkout-form" onSubmit={(event) => onSubmit(event, paymentMethod)}>
           <div className="checkout-items">
             {cartItems.length === 0 ? (
               <p className="checkout-empty">Your bag is waiting for a good story.</p>
@@ -285,8 +323,24 @@ function CheckoutDrawer({
 
           <div className="coupon-box">
             <label htmlFor="coupon-code">Have a little bookshop treat?</label>
-            <div><input id="coupon-code" name="couponCode" value={couponCode} onChange={(event) => { setCouponCode(event.target.value); setCouponPercent(0); setCouponMessage(""); }} placeholder="Enter a promo code" maxLength={24} /><button type="button" className="outline-button" onClick={applyCoupon} disabled={couponBusy}>{couponBusy ? "Checking…" : "Apply"}</button></div>
-            {couponMessage && <p className={couponPercent ? "coupon-success" : "checkout-error"} role={couponPercent ? "status" : "alert"}>{couponMessage}</p>}
+            <div>
+              <input
+                id="coupon-code"
+                name="couponCode"
+                value={couponCode}
+                onChange={(event) => {
+                  setCouponCode(event.target.value);
+                  setCouponDiscount({ type: "percentage", percent: 0, flatAmount: 0 });
+                  setCouponMessage("");
+                }}
+                placeholder="Enter a promo code"
+                maxLength={24}
+              />
+              <button type="button" className="outline-button" onClick={applyCoupon} disabled={couponBusy}>
+                {couponBusy ? "Checking…" : "Apply"}
+              </button>
+            </div>
+            {couponMessage && <p className={discountAmount > 0 ? "coupon-success" : "checkout-error"} role={discountAmount > 0 ? "status" : "alert"}>{couponMessage}</p>}
           </div>
 
           <fieldset className="checkout-section">
@@ -313,8 +367,60 @@ function CheckoutDrawer({
 
           <fieldset className="checkout-section payment-options">
             <legend>Payment method</legend>
+            <label className={`payment-option${methods.razorpay?.enabled ? "" : " disabled"}`}>
+              <input
+                type="radio"
+                name="paymentMethod"
+                value="razorpay"
+                disabled={!methods.razorpay?.enabled}
+                checked={paymentMethod === "razorpay"}
+                onChange={() => setPaymentMethod("razorpay")}
+              />
+              <span className="payment-option-copy">
+                <strong>
+                  Razorpay
+                  {methods.razorpay?.mode === "test" && <span className="payment-sandbox-pill">Test mode</span>}
+                  {!methods.razorpay?.enabled && <span className="payment-setup-pill">Setup required</span>}
+                </strong>
+                <span>
+                  {methods.razorpay?.enabled
+                    ? "UPI, cards, wallets & netbanking"
+                    : "Add RAZORPAY_KEY_ID & RAZORPAY_KEY_SECRET in backend/.env to enable"}
+                </span>
+              </span>
+              <span className="payment-badge razorpay-badge">RAZORPAY</span>
+            </label>
+            <label className={`payment-option${methods.stripe?.enabled ? "" : " disabled"}`}>
+              <input
+                type="radio"
+                name="paymentMethod"
+                value="stripe"
+                disabled={!methods.stripe?.enabled}
+                checked={paymentMethod === "stripe"}
+                onChange={() => setPaymentMethod("stripe")}
+              />
+              <span className="payment-option-copy">
+                <strong>
+                  Stripe
+                  {methods.stripe?.mode === "test" && <span className="payment-sandbox-pill">Test mode</span>}
+                  {!methods.stripe?.enabled && <span className="payment-setup-pill">Setup required</span>}
+                </strong>
+                <span>
+                  {methods.stripe?.enabled
+                    ? "Credit/debit cards & international checkout"
+                    : "Add STRIPE_SECRET_KEY in backend/.env to enable"}
+                </span>
+              </span>
+              <span className="payment-badge stripe-badge">STRIPE</span>
+            </label>
             <label className="payment-option">
-              <input type="radio" name="paymentMethod" value="cod" defaultChecked />
+              <input
+                type="radio"
+                name="paymentMethod"
+                value="cod"
+                checked={paymentMethod === "cod"}
+                onChange={() => setPaymentMethod("cod")}
+              />
               <span className="payment-option-copy">
                 <strong>Cash on delivery</strong>
                 <span>Pay when your books arrive</span>
@@ -323,10 +429,35 @@ function CheckoutDrawer({
             </label>
           </fieldset>
 
+          <div className="delivery-perk-box">
+            {subtotal > 0 && subtotal < storePolicy.freeShippingThreshold ? (
+              <>
+                <p>
+                  Add <strong>{formatCurrency(storePolicy.freeShippingThreshold - subtotal)}</strong> more for <strong>free delivery</strong> (otherwise {formatCurrency(storePolicy.standardShippingFee)}).
+                </p>
+                <div className="delivery-progress" aria-hidden="true">
+                  <span style={{ width: `${Math.min(100, Math.round((subtotal / storePolicy.freeShippingThreshold) * 100))}%` }} />
+                </div>
+              </>
+            ) : subtotal >= storePolicy.freeShippingThreshold ? (
+              <p className="delivery-unlocked">✓ You’ve unlocked <strong>free delivery</strong> on this order!</p>
+            ) : (
+              <p>Free delivery on orders of <strong>{formatCurrency(storePolicy.freeShippingThreshold)}</strong> or more ({formatCurrency(storePolicy.standardShippingFee)} standard fee).</p>
+            )}
+            <small>Estimated delivery: {storePolicy.estimatedDeliveryDays} · Easy {storePolicy.returnWindowDays}-day returns if you’re not satisfied.</small>
+          </div>
+
           <div className="checkout-summary">
             <div><span>Subtotal</span><span>{formatCurrency(subtotal)}</span></div>
-            {couponPercent > 0 && <div className="coupon-discount"><span>Coupon discount ({couponPercent}%)</span><span>−{formatCurrency(subtotal * couponPercent / 100)}</span></div>}
-            <div><span>Shipping</span><span>{shipping === 0 ? "Free" : formatCurrency(shipping)}</span></div>
+            {discountAmount > 0 && (
+              <div className="coupon-discount">
+                <span>
+                  Coupon discount{couponDiscount.type === "percentage" ? ` (${couponDiscount.percent}%)` : ""}
+                </span>
+                <span>−{formatCurrency(discountAmount)}</span>
+              </div>
+            )}
+            <div><span>Delivery charge</span><span>{shipping === 0 ? "Free" : formatCurrency(shipping)}</span></div>
             <div className="checkout-total"><strong>Total</strong><strong>{formatCurrency(discountedTotal)}</strong></div>
           </div>
 
@@ -334,27 +465,43 @@ function CheckoutDrawer({
           {error && <p className="checkout-error" role="alert">{error}</p>}
 
           <button type="submit" className="auth-submit checkout-submit" disabled={busy || cartItems.length === 0 || !customer}>
-            {busy ? "Saving your order…" : "Place COD order"}
+            {submitLabel}
             {!busy && <span aria-hidden="true">→</span>}
           </button>
-          <p className="checkout-security">Your order will be saved to your BookNest account.</p>
+          <p className="checkout-security">
+            {paymentMethod === "cod"
+              ? "Your order will be saved to your BookNest account."
+              : paymentMethod === "razorpay"
+                ? "Payments are securely verified by Razorpay before your order is confirmed."
+                : "Payments are securely processed through Stripe Checkout."}
+          </p>
         </form>
       </aside>
     </div>
   );
 }
 
-function OrderConfirmation({ order, onClose }) {
+function OrderConfirmation({ order, storePolicy, onClose }) {
+  const isOnlinePaid = order.paymentMethod === "razorpay" || order.paymentMethod === "stripe";
+  const providerName = order.paymentMethod === "stripe" ? "Stripe" : "Razorpay";
   return (
     <div className="confirmation-overlay">
       <section className="confirmation-card" role="dialog" aria-modal="true" aria-labelledby="confirmation-title">
         <span className="confirmation-mark" aria-hidden="true">✓</span>
-        <p className="eyebrow">Order received</p>
+        <p className="eyebrow">{isOnlinePaid ? "Payment confirmed" : "Order received"}</p>
         <h2 id="confirmation-title">Your next story is on its way.</h2>
         <p>
-          Order <strong>{order.orderNumber}</strong> is confirmed.
-          " Please pay the delivery person when it arrives."
+          Order <strong>{order.orderNumber}</strong> is confirmed.{" "}
+          {isOnlinePaid
+            ? `Your online payment via ${providerName} was received successfully.`
+            : "Please pay the delivery person when it arrives."}
         </p>
+        <p className="confirmation-policy">
+          Estimated delivery: <strong>{storePolicy.estimatedDeliveryDays}</strong> · Not happy with your order? Request a return within <strong>{storePolicy.returnWindowDays} days</strong> of delivery from <strong>Order history</strong>.
+        </p>
+        {isOnlinePaid && order.paymentId && (
+          <p className="confirmation-ref">Payment ref: <code>{order.paymentId}</code></p>
+        )}
         {order.notificationWarning && <p className="checkout-error" role="alert">{order.notificationWarning}</p>}
         <button type="button" className="auth-submit" onClick={onClose}>Continue browsing</button>
       </section>
@@ -362,8 +509,10 @@ function OrderConfirmation({ order, onClose }) {
   );
 }
 
-function downloadInvoice(order) {
-  const contents = `BOOKNEST INVOICE\nOrder: ${order.orderNumber}\nDate: ${new Date(order.createdAt).toLocaleDateString()}\nItems: ${order.items.map((item) => `${item.title} x${item.quantity}`).join(", ")}\nTotal: ${formatCurrency(order.total)}\nPayment: ${order.paymentMethod.toUpperCase()}\n`;
+function downloadInvoice(order, storePolicy) {
+  const windowDays = order.returnWindowDays || storePolicy?.returnWindowDays || 7;
+  const deliveryLine = order.shipping === 0 ? "Free" : formatCurrency(order.shipping || 0);
+  const contents = `BOOKNEST INVOICE\nOrder: ${order.orderNumber}\nDate: ${new Date(order.createdAt).toLocaleDateString()}\nItems: ${order.items.map((item) => `${item.title} x${item.quantity}`).join(", ")}\nSubtotal: ${formatCurrency(order.subtotal || order.total)}\nDelivery Charge: ${deliveryLine}\nTotal: ${formatCurrency(order.total)}\nPayment: ${order.paymentMethod.toUpperCase()} (${order.paymentStatus})\nReturn Policy: Eligible for return within ${windowDays} days of delivery.\n`;
   const link = document.createElement("a");
   link.href = URL.createObjectURL(new Blob([contents], { type: "text/plain" }));
   link.download = `booknest-invoice-${order.orderNumber}.txt`;
@@ -442,12 +591,151 @@ function SellerApplicationPanel({ user }) {
   );
 }
 
+function SessionsPanel({ user, onSignedOutCurrent }) {
+  const [sessions, setSessions] = useState([]);
+  const [loading, setLoading] = useState(Boolean(user));
+  const [busyId, setBusyId] = useState("");
+  const [error, setError] = useState("");
+  const [feedback, setFeedback] = useState("");
+
+  async function loadSessions(signal) {
+    if (!user) return;
+    setLoading(true);
+    setError("");
+    try {
+      const data = await requestBookApi("/api/auth/sessions", { signal });
+      if (!Array.isArray(data.data)) throw new Error("The sessions API returned an invalid response.");
+      setSessions(data.data);
+    } catch (requestError) {
+      if (requestError instanceof Error && requestError.name === "AbortError") return;
+      setError(requestError instanceof Error ? requestError.message : "Could not load active sessions.");
+    } finally {
+      if (!signal?.aborted) setLoading(false);
+    }
+  }
+
+  useEffect(() => {
+    if (!user?.id) return undefined;
+    const controller = new AbortController();
+    loadSessions(controller.signal);
+    return () => controller.abort();
+  }, [user?.id]);
+
+  async function revokeOne(session) {
+    setBusyId(session.id);
+    setError("");
+    setFeedback("");
+    try {
+      const data = await requestBookApi(`/api/auth/sessions/${session.id}`, { method: "DELETE" });
+      if (data.data?.signedOutCurrent) {
+        onSignedOutCurrent?.();
+        return;
+      }
+      setSessions((current) => current.filter((item) => item.id !== session.id));
+      setFeedback(`Signed out of ${session.device}.`);
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Could not sign out that session.");
+    } finally {
+      setBusyId("");
+    }
+  }
+
+  async function revokeOthers() {
+    setBusyId("others");
+    setError("");
+    setFeedback("");
+    try {
+      const data = await requestBookApi("/api/auth/sessions/revoke-others", { method: "POST", body: {} });
+      setSessions((current) => current.filter((item) => item.isCurrent));
+      setFeedback(data.message || "Signed out of all other devices.");
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Could not sign out other devices.");
+    } finally {
+      setBusyId("");
+    }
+  }
+
+  async function revokeAll() {
+    setBusyId("all");
+    setError("");
+    setFeedback("");
+    try {
+      await requestBookApi("/api/auth/sessions/revoke-all", { method: "POST", body: {} });
+      onSignedOutCurrent?.();
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Could not sign out all devices.");
+      setBusyId("");
+    }
+  }
+
+  const otherCount = sessions.filter((item) => !item.isCurrent).length;
+
+  return (
+    <section className="portal-card sessions-panel">
+      <div className="sessions-heading">
+        <div>
+          <p className="eyebrow">Account security</p>
+          <h2>Active sessions &amp; devices</h2>
+        </div>
+        {sessions.length > 0 && (
+          <div className="sessions-bulk-actions">
+            {otherCount > 0 && (
+              <button type="button" className="outline-button" onClick={revokeOthers} disabled={Boolean(busyId)}>
+                {busyId === "others" ? "Signing out…" : `Sign out others (${otherCount})`}
+              </button>
+            )}
+            <button type="button" className="outline-button danger-outline" onClick={revokeAll} disabled={Boolean(busyId)}>
+              {busyId === "all" ? "Signing out…" : "Sign out everywhere"}
+            </button>
+          </div>
+        )}
+      </div>
+      {loading ? (
+        <p className="portal-intro">Loading active sessions…</p>
+      ) : sessions.length === 0 ? (
+        <p className="portal-intro">No active sessions found.</p>
+      ) : (
+        <div className="session-list">
+          {sessions.map((session) => (
+            <article className="session-row" key={session.id}>
+              <div className="session-meta">
+                <strong>
+                  {session.device}
+                  {session.isCurrent && <span className="session-current-pill">This device</span>}
+                </strong>
+                <small>
+                  {session.ipAddress ? `IP ${session.ipAddress} · ` : ""}
+                  Last active {new Date(session.lastActiveAt).toLocaleString()}
+                </small>
+                <small>
+                  {session.remember ? "Remembered (30 days)" : "Standard (24 hours)"} · Expires {new Date(session.expiresAt).toLocaleDateString()}
+                </small>
+              </div>
+              <button
+                type="button"
+                className="outline-button"
+                onClick={() => revokeOne(session)}
+                disabled={Boolean(busyId)}
+              >
+                {busyId === session.id ? "Signing out…" : session.isCurrent ? "Sign out" : "Revoke"}
+              </button>
+            </article>
+          ))}
+        </div>
+      )}
+      {error && <p className="checkout-error" role="alert">{error}</p>}
+      {feedback && <p className="inline-success" role="status">{feedback}</p>}
+    </section>
+  );
+}
+
 function CustomerHub({
   view,
   books,
   wishlist,
   orders,
   notifications,
+  storePolicy,
   onBack,
   onWishlist,
   onDetails,
@@ -455,6 +743,8 @@ function CustomerHub({
   cart,
   user,
   onAccountUpdate,
+  onSignedOutCurrent,
+  onOrderUpdate,
   onMarkNotificationRead,
   onMarkAllNotificationsRead,
 }) {
@@ -463,7 +753,50 @@ function CustomerHub({
   const [saved, setSaved] = useState(false);
   const [profileSaving, setProfileSaving] = useState(false);
   const [profileError, setProfileError] = useState("");
+  const [returningOrderId, setReturningOrderId] = useState("");
+  const [returnReason, setReturnReason] = useState(storePolicy.returnReasons[0] || "Damaged book or packaging");
+  const [returnNote, setReturnNote] = useState("");
+  const [orderActionBusy, setOrderActionBusy] = useState("");
+  const [orderActionError, setOrderActionError] = useState("");
+  const [orderActionNotice, setOrderActionNotice] = useState("");
   const savedBooks = books.filter((book) => wishlist.includes(book.id));
+
+  async function cancelOrder(order) {
+    if (!window.confirm(`Cancel order ${order.orderNumber}?`)) return;
+    setOrderActionBusy(order.id);
+    setOrderActionError("");
+    setOrderActionNotice("");
+    try {
+      const data = await requestBookApi(`/api/orders/${order.id}/cancel`, { method: "POST", body: {} });
+      onOrderUpdate(data.data.order);
+      setOrderActionNotice(`Order ${order.orderNumber} was cancelled.`);
+    } catch (error) {
+      setOrderActionError(error instanceof Error ? error.message : "Could not cancel the order.");
+    } finally {
+      setOrderActionBusy("");
+    }
+  }
+
+  async function submitReturn(event, order) {
+    event.preventDefault();
+    setOrderActionBusy(order.id);
+    setOrderActionError("");
+    setOrderActionNotice("");
+    try {
+      const data = await requestBookApi(`/api/orders/${order.id}/return`, {
+        method: "POST",
+        body: { reason: returnReason, note: returnNote },
+      });
+      onOrderUpdate(data.data.order);
+      setReturningOrderId("");
+      setReturnNote("");
+      setOrderActionNotice(`Return request submitted for ${order.orderNumber}.`);
+    } catch (error) {
+      setOrderActionError(error instanceof Error ? error.message : "Could not submit your return request.");
+    } finally {
+      setOrderActionBusy("");
+    }
+  }
 
   async function saveProfile(event) {
     event.preventDefault();
@@ -500,6 +833,7 @@ function CustomerHub({
               {saved && <p className="inline-success" role="status">Your profile has been updated.</p>}
             </form>
             <SellerApplicationPanel user={user} />
+            <SessionsPanel user={user} onSignedOutCurrent={onSignedOutCurrent} />
           </> : <div className="portal-card"><p>Sign in or create a customer account to manage your profile and apply to become a seller.</p><a className="primary-button" href="/login">Sign in <span>→</span></a></div>}
         </section>
       )}
@@ -510,8 +844,120 @@ function CustomerHub({
         </section>
       )}
       {view === "orders" && (
-        <section><p className="eyebrow">Your bookshelf, in motion</p><h1>Order history</h1><p className="portal-intro">Track deliveries and revisit your past purchases.</p>
-          {!user ? <div className="portal-card"><p>Sign in to see orders from your account.</p><a className="primary-button" href="/login">Sign in <span>→</span></a></div> : orders.length ? <div className="order-list">{orders.map((order) => <article className="order-card" key={order.id}><div className="order-heading"><div><strong>{order.orderNumber}</strong><span>Placed {new Date(order.createdAt).toLocaleDateString()}</span></div><span className="order-status">{order.status}</span></div><p>{order.items.map((item) => `${item.title} × ${item.quantity}`).join(", ")}</p><div className="order-footer"><span>Total <strong>{formatCurrency(order.total)}</strong></span><span className="tracking-copy">{order.paymentMethod.toUpperCase()} · {order.paymentStatus}</span><button className="outline-button" type="button" onClick={() => downloadInvoice(order)}>↓ Invoice</button></div></article>)}</div> : <div className="portal-card"><p>Your order history will appear here after you place an order.</p></div>}
+        <section>
+          <p className="eyebrow">Your bookshelf, in motion</p>
+          <h1>Order history</h1>
+          <p className="portal-intro">Track deliveries, view delivery charges, cancel eligible orders, or request a return within {storePolicy.returnWindowDays} days of delivery.</p>
+          <div className="policy-strip-card">
+            <div>
+              <strong>Delivery charges</strong>
+              <p>Standard delivery: {formatCurrency(storePolicy.standardShippingFee)} · Free on orders of {formatCurrency(storePolicy.freeShippingThreshold)}+</p>
+              <small>Estimated arrival: {storePolicy.estimatedDeliveryDays}</small>
+            </div>
+            <div>
+              <strong>Easy {storePolicy.returnWindowDays}-day returns</strong>
+              <p>Not happy with a delivered order? Request a return within {storePolicy.returnWindowDays} days of delivery for damaged, wrong, or unwanted books.</p>
+              <small>Approved returns restore inventory and online payments are refunded.</small>
+            </div>
+          </div>
+          {orderActionError && <p className="checkout-error" role="alert">{orderActionError}</p>}
+          {orderActionNotice && <p className="inline-success" role="status">{orderActionNotice}</p>}
+          {!user ? <div className="portal-card"><p>Sign in to see orders from your account.</p><a className="primary-button" href="/login">Sign in <span>→</span></a></div> : orders.length ? (
+            <div className="order-list">
+              {orders.map((order) => {
+                const canCancel = ["pending", "confirmed", "processing"].includes(order.status);
+                const returnStatus = order.returnRequest?.status || "none";
+                const showReturnForm = returningOrderId === order.id;
+                return (
+                  <article className="order-card" key={order.id}>
+                    <div className="order-heading">
+                      <div>
+                        <strong>{order.orderNumber}</strong>
+                        <span>Placed {new Date(order.createdAt).toLocaleDateString()}{order.deliveredAt ? ` · Delivered ${new Date(order.deliveredAt).toLocaleDateString()}` : ""}</span>
+                      </div>
+                      <span className="order-status">{order.status.replace("_", " ")}</span>
+                    </div>
+                    <p>{order.items.map((item) => `${item.title} × ${item.quantity}`).join(", ")}</p>
+                    <p className="order-delivery-meta">
+                      Delivery: <strong>{order.shipping === 0 ? "Free" : formatCurrency(order.shipping || 0)}</strong>
+                      {order.returnEligible && order.returnDeadline && (
+                        <> · Return eligible until <strong>{new Date(order.returnDeadline).toLocaleDateString()}</strong></>
+                      )}
+                      {order.status === "delivered" && !order.returnEligible && returnStatus === "none" && (
+                        <> · {order.returnWindowDays || storePolicy.returnWindowDays}-day return window closed</>
+                      )}
+                    </p>
+                    {returnStatus !== "none" && (
+                      <div className={`return-status-box return-${returnStatus}`}>
+                        <strong>Return {returnStatus}</strong>
+                        {order.returnRequest.reason && <span> · {order.returnRequest.reason}</span>}
+                        {order.returnRequest.note && <small>Your note: {order.returnRequest.note}</small>}
+                        {order.returnRequest.resolutionNote && <small>Store update: {order.returnRequest.resolutionNote}</small>}
+                      </div>
+                    )}
+                    <div className="order-footer">
+                      <span>Total <strong>{formatCurrency(order.total)}</strong></span>
+                      <span className="tracking-copy">{order.paymentMethod.toUpperCase()} · {order.paymentStatus}</span>
+                      <div className="order-card-actions">
+                        {canCancel && (
+                          <button
+                            className="outline-button danger-outline"
+                            type="button"
+                            disabled={orderActionBusy === order.id}
+                            onClick={() => cancelOrder(order)}
+                          >
+                            {orderActionBusy === order.id ? "Cancelling…" : "Cancel order"}
+                          </button>
+                        )}
+                        {order.returnEligible && (
+                          <button
+                            className="outline-button"
+                            type="button"
+                            onClick={() => {
+                              setReturningOrderId(showReturnForm ? "" : order.id);
+                              setReturnReason(storePolicy.returnReasons[0] || "Damaged book or packaging");
+                              setReturnNote("");
+                            }}
+                          >
+                            {showReturnForm ? "Close return form" : "Request return"}
+                          </button>
+                        )}
+                        <button className="outline-button" type="button" onClick={() => downloadInvoice(order, storePolicy)}>↓ Invoice</button>
+                      </div>
+                    </div>
+                    {showReturnForm && (
+                      <form className="return-request-form" onSubmit={(event) => submitReturn(event, order)}>
+                        <label>
+                          Reason for return
+                          <select value={returnReason} onChange={(event) => setReturnReason(event.target.value)} required>
+                            {storePolicy.returnReasons.map((reason) => (
+                              <option key={reason} value={reason}>{reason}</option>
+                            ))}
+                          </select>
+                        </label>
+                        <label>
+                          Additional details (optional)
+                          <textarea
+                            value={returnNote}
+                            onChange={(event) => setReturnNote(event.target.value)}
+                            rows="2"
+                            maxLength={500}
+                            placeholder="Tell us what went wrong with the order"
+                          />
+                        </label>
+                        <div className="form-buttons">
+                          <button className="primary-button" type="submit" disabled={orderActionBusy === order.id}>
+                            {orderActionBusy === order.id ? "Submitting…" : "Submit return request"}
+                          </button>
+                          <button className="outline-button" type="button" onClick={() => setReturningOrderId("")}>Cancel</button>
+                        </div>
+                      </form>
+                    )}
+                  </article>
+                );
+              })}
+            </div>
+          ) : <div className="portal-card"><p>Your order history will appear here after you place an order.</p></div>}
         </section>
       )}
       {view === "notifications" && (
@@ -619,11 +1065,11 @@ function BookDetails({ book, user, onClose, onAdd, wishlisted, onWishlist }) {
 }
 
 const dashboardSections = {
-  seller: ["Overview", "Books & inventory", "Orders", "Sales reports"],
-  admin: ["Overview", "Users", "Seller applications", "Sellers", "Books", "Categories", "Inventory", "Orders", "Payments", "Coupons", "Analytics", "Reports"],
+  seller: ["Overview", "Books & inventory", "Orders", "Sales reports", "Sessions"],
+  admin: ["Overview", "Users", "Seller applications", "Sellers", "Books", "Categories", "Inventory", "Orders", "Payments", "Coupons", "Analytics", "Reports", "Sessions"],
 };
 
-function Dashboard({ role, user, inventory, onSaveBook, onDeleteBook, onBack }) {
+function Dashboard({ role, user, inventory, onSaveBook, onDeleteBook, onBack, onSignedOutCurrent }) {
   const [section, setSection] = useState("Overview");
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState(null);
@@ -647,6 +1093,11 @@ function Dashboard({ role, user, inventory, onSaveBook, onDeleteBook, onBack }) 
   const [couponsError, setCouponsError] = useState("");
   const [showCouponForm, setShowCouponForm] = useState(false);
   const [savingCoupon, setSavingCoupon] = useState(false);
+  const [payments, setPayments] = useState([]);
+  const [paymentsLoading, setPaymentsLoading] = useState(false);
+  const [paymentsError, setPaymentsError] = useState("");
+  const [paymentMethodFilter, setPaymentMethodFilter] = useState("");
+  const [paymentStatusFilter, setPaymentStatusFilter] = useState("");
   const seller = role === "seller";
   const displayName = user?.name || "BookNest";
   const displayInitials = displayName.trim().split(/\s+/).slice(0, 2).map((part) => part.charAt(0)).join("").toUpperCase();
@@ -723,6 +1174,30 @@ function Dashboard({ role, user, inventory, onSaveBook, onDeleteBook, onBack }) 
       });
     return () => controller.abort();
   }, [role]);
+
+  useEffect(() => {
+    if (role !== "admin" || section !== "Payments") return undefined;
+    const controller = new AbortController();
+    const params = new URLSearchParams();
+    if (paymentMethodFilter) params.set("method", paymentMethodFilter);
+    if (paymentStatusFilter) params.set("status", paymentStatusFilter);
+    const query = params.toString();
+    setPaymentsLoading(true);
+    setPaymentsError("");
+    requestBookApi(`/api/admin/payments${query ? `?${query}` : ""}`, { signal: controller.signal })
+      .then((data) => {
+        if (!Array.isArray(data.data)) throw new Error("The payments API returned an invalid response.");
+        setPayments(data.data);
+      })
+      .catch((error) => {
+        if (error instanceof Error && error.name === "AbortError") return;
+        setPaymentsError(error instanceof Error ? error.message : "Could not load payments.");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setPaymentsLoading(false);
+      });
+    return () => controller.abort();
+  }, [role, section, paymentMethodFilter, paymentStatusFilter]);
 
   useEffect(() => {
     if (role !== "admin") return undefined;
@@ -870,6 +1345,23 @@ function Dashboard({ role, user, inventory, onSaveBook, onDeleteBook, onBack }) 
     }
   }
 
+  async function reviewOrderReturn(order, action) {
+    setOrdersError("");
+    try {
+      const resolutionNote = action === "reject"
+        ? (window.prompt(`Optional note for rejecting return on ${order.orderNumber}:`) || "")
+        : "";
+      const data = await requestBookApi(`/api/orders/${order.id}/return`, {
+        method: "PATCH",
+        body: { action, resolutionNote },
+      });
+      setDashboardOrders((current) => current.map((item) => item.id === order.id ? data.data.order : item));
+      setNotice(`Return request for ${order.orderNumber} marked as ${data.data.order.returnRequest.status}.`);
+    } catch (error) {
+      setOrdersError(error instanceof Error ? error.message : "Could not update the return request.");
+    }
+  }
+
   async function removeBook(book) {
     if (!window.confirm(`Remove “${book.title}” from the catalog?`)) return;
     setActionError("");
@@ -899,10 +1391,144 @@ function Dashboard({ role, user, inventory, onSaveBook, onDeleteBook, onBack }) 
           {(seller && section === "Books & inventory") || (!seller && section === "Books") || section === "Inventory" ? <><div className="inventory-toolbar"><span>{products.length} titles in your catalog</span><span>Low stock: {products.filter((book) => book.stock < 10).length}</span></div>{showForm && <form className="book-edit-form" onSubmit={saveBook}><label>Title<input name="title" defaultValue={editing?.title || ""} required maxLength={120} /></label><label>Author<input name="author" defaultValue={editing?.author || ""} required maxLength={80} /></label><label>Category<input name="category" defaultValue={editing?.category || "Fiction"} required maxLength={60} /></label><label>ISBN<input name="isbn" defaultValue={editing?.isbn || ""} required maxLength={17} /></label><label>Price (₹)<input name="price" type="number" min="0.01" step="0.01" defaultValue={editing?.price || ""} required /></label><label>Stock<input name="stock" type="number" min="0" step="1" defaultValue={editing?.stock ?? ""} required /></label><div className="form-buttons"><button className="primary-button" type="submit" disabled={savingBook}>{savingBook ? "Saving…" : editing ? "Save book" : "Add book"}</button><button className="outline-button" type="button" onClick={() => { setShowForm(false); setEditing(null); }} disabled={savingBook}>Cancel</button></div></form>}<div className="dashboard-table-card"><div className="table-scroll"><table><thead><tr><th>Book</th><th>Category</th><th>Price</th><th>In stock</th><th>Actions</th></tr></thead><tbody>{products.map((book) => <tr key={book.id}><td><strong>{book.title}</strong><small className="table-subtext">{book.author}</small></td><td>{book.category}</td><td>{formatCurrency(book.price)}</td><td><span className={book.stock < 10 ? "stock-low" : ""}>{book.stock}</span></td><td><div className="row-actions"><button type="button" onClick={() => { setEditing(book); setShowForm(true); }}>Edit</button><button type="button" className="delete-action" onClick={() => removeBook(book)}>Delete</button></div></td></tr>)}</tbody></table></div></div></> : null}
           {section === "Users" && <div className="dashboard-table-card">{usersLoading ? <p>Loading accounts…</p> : usersError ? <p className="checkout-error" role="alert">{usersError}</p> : users.length ? <div className="table-scroll"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Created</th></tr></thead><tbody>{users.map((account) => <tr key={account.id}><td>{account.name}</td><td>{account.email}</td><td>{account.role}</td><td>{new Date(account.createdAt).toLocaleDateString()}</td></tr>)}</tbody></table></div> : <p>No accounts are registered yet.</p>}</div>}
           {section === "Categories" && <div className="dashboard-table-card"><div className="table-scroll"><table><thead><tr><th>Category</th><th>Books</th></tr></thead><tbody>{categories.map((item) => <tr key={item.name}><td>{item.name}</td><td>{item.count}</td></tr>)}</tbody></table></div></div>}
-          {section === "Orders" && <div className="dashboard-table-card">{ordersLoading ? <p>Loading orders…</p> : ordersError ? <p className="checkout-error" role="alert">{ordersError}</p> : dashboardOrders.length ? <div className="table-scroll"><table><thead><tr><th>Order</th>{!seller && <th>Customer</th>}<th>Total</th><th>Created</th><th>Status</th>{!seller && <th>Update</th>}</tr></thead><tbody>{dashboardOrders.map((order) => <tr key={order.id}><td>{order.orderNumber}</td>{!seller && <td>{order.customerName}</td>}<td>{formatCurrency(order.total)}</td><td>{new Date(order.createdAt).toLocaleDateString()}</td><td>{order.status}</td>{!seller && <td><select value={order.status} onChange={(event) => updateOrderStatus(order, event.target.value)} aria-label={`Update status for ${order.orderNumber}`}><option value="processing">Processing</option><option value="shipped">Shipped</option><option value="delivered">Delivered</option><option value="cancelled">Cancelled</option></select></td>}</tr>)}</tbody></table></div> : <p>No orders recorded yet.</p>}</div>}
-          {section === "Payments" && <div className="dashboard-table-card">{ordersLoading ? <p>Loading payments…</p> : ordersError ? <p className="checkout-error" role="alert">{ordersError}</p> : dashboardOrders.length ? <div className="table-scroll"><table><thead><tr><th>Order</th><th>Method</th><th>Payment status</th><th>Total</th></tr></thead><tbody>{dashboardOrders.map((order) => <tr key={order.id}><td>{order.orderNumber}</td><td>{order.paymentMethod.toUpperCase()}</td><td>{order.paymentStatus}</td><td>{formatCurrency(order.total)}</td></tr>)}</tbody></table></div> : <p>No payment records yet.</p>}</div>}
+          {section === "Orders" && (
+            <div className="dashboard-table-card">
+              {ordersLoading ? <p>Loading orders…</p> : ordersError ? <p className="checkout-error" role="alert">{ordersError}</p> : dashboardOrders.length ? (
+                <div className="table-scroll">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Order</th>
+                        {!seller && <th>Customer</th>}
+                        <th>Total</th>
+                        <th>Delivery</th>
+                        <th>Status</th>
+                        {!seller && <th>Return</th>}
+                        {!seller && <th>Update</th>}
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {dashboardOrders.map((order) => {
+                        const retStatus = order.returnRequest?.status || "none";
+                        return (
+                          <tr key={order.id}>
+                            <td>
+                              <strong>{order.orderNumber}</strong>
+                              <small className="table-subtext">{new Date(order.createdAt).toLocaleDateString()}</small>
+                            </td>
+                            {!seller && <td>{order.customerName}</td>}
+                            <td>{formatCurrency(order.total)}</td>
+                            <td>{order.shipping === 0 ? "Free" : formatCurrency(order.shipping || 0)}</td>
+                            <td>{order.status}</td>
+                            {!seller && (
+                              <td>
+                                {retStatus === "none" ? (
+                                  "—"
+                                ) : (
+                                  <div className="admin-return-cell">
+                                    <span className={`return-pill status-${retStatus}`}>{retStatus}</span>
+                                    {order.returnRequest?.reason && <small className="table-subtext">{order.returnRequest.reason}</small>}
+                                    {retStatus === "requested" && (
+                                      <div className="row-actions">
+                                        <button type="button" onClick={() => reviewOrderReturn(order, "approve")}>Approve</button>
+                                        <button type="button" className="delete-action" onClick={() => reviewOrderReturn(order, "reject")}>Reject</button>
+                                      </div>
+                                    )}
+                                    {(retStatus === "requested" || retStatus === "approved") && (
+                                      <button type="button" className="outline-button compact-btn" onClick={() => reviewOrderReturn(order, "complete")}>
+                                        Complete &amp; refund
+                                      </button>
+                                    )}
+                                  </div>
+                                )}
+                              </td>
+                            )}
+                            {!seller && (
+                              <td>
+                                <select value={order.status} onChange={(event) => updateOrderStatus(order, event.target.value)} aria-label={`Update status for ${order.orderNumber}`}>
+                                  <option value="pending">Pending</option>
+                                  <option value="confirmed">Confirmed</option>
+                                  <option value="processing">Processing</option>
+                                  <option value="packed">Packed</option>
+                                  <option value="shipped">Shipped</option>
+                                  <option value="delivered">Delivered</option>
+                                  <option value="cancelled">Cancelled</option>
+                                  <option value="returned">Returned</option>
+                                </select>
+                              </td>
+                            )}
+                          </tr>
+                        );
+                      })}
+                    </tbody>
+                  </table>
+                </div>
+              ) : <p>No orders recorded yet.</p>}
+            </div>
+          )}
+          {section === "Payments" && (
+            <div className="dashboard-table-card">
+              <div className="payments-toolbar">
+                <label>
+                  Method
+                  <select value={paymentMethodFilter} onChange={(event) => setPaymentMethodFilter(event.target.value)}>
+                    <option value="">All methods</option>
+                    <option value="razorpay">Razorpay</option>
+                    <option value="stripe">Stripe</option>
+                    <option value="cod">Cash on delivery</option>
+                  </select>
+                </label>
+                <label>
+                  Status
+                  <select value={paymentStatusFilter} onChange={(event) => setPaymentStatusFilter(event.target.value)}>
+                    <option value="">All statuses</option>
+                    <option value="paid">Paid</option>
+                    <option value="pending">Pending</option>
+                    <option value="failed">Failed</option>
+                    <option value="refunded">Refunded</option>
+                  </select>
+                </label>
+                <span className="results-count">{payments.length} record{payments.length === 1 ? "" : "s"}</span>
+              </div>
+              {paymentsLoading ? (
+                <p>Loading payments…</p>
+              ) : paymentsError ? (
+                <p className="checkout-error" role="alert">{paymentsError}</p>
+              ) : payments.length ? (
+                <div className="table-scroll">
+                  <table>
+                    <thead>
+                      <tr>
+                        <th>Order</th>
+                        <th>Customer</th>
+                        <th>Method</th>
+                        <th>Payment status</th>
+                        <th>Reference</th>
+                        <th>Total</th>
+                      </tr>
+                    </thead>
+                    <tbody>
+                      {payments.map((payment) => (
+                        <tr key={payment.orderId}>
+                          <td><strong>{payment.orderNumber}</strong><small className="table-subtext">{new Date(payment.createdAt).toLocaleDateString()}</small></td>
+                          <td>{payment.customerName}</td>
+                          <td><span className={`payment-badge ${payment.paymentMethod}-badge`}>{payment.paymentMethod.toUpperCase()}</span></td>
+                          <td><span className={`payment-status-pill status-${payment.paymentStatus}`}>{payment.paymentStatus}</span></td>
+                          <td className="mono-ref">{payment.paymentId || payment.razorpayOrderId || payment.stripeSessionId || "—"}</td>
+                          <td>{formatCurrency(payment.amount)}</td>
+                        </tr>
+                      ))}
+                    </tbody>
+                  </table>
+                </div>
+              ) : (
+                <p>No payment records match the selected filters.</p>
+              )}
+            </div>
+          )}
           {section === "Coupons" && <div className="dashboard-table-card">{couponsError && <p className="checkout-error" role="alert">{couponsError}</p>}{couponsLoading ? <p>Loading coupons…</p> : coupons.length ? <div className="table-scroll"><table><thead><tr><th>Code</th><th>Discount</th><th>Uses</th><th>Status</th><th>Action</th></tr></thead><tbody>{coupons.map((coupon) => <tr key={coupon.id}><td>{coupon.code}</td><td>{coupon.percent}%</td><td>{coupon.usageCount}</td><td>{coupon.active ? "Active" : "Inactive"}</td><td><button className="outline-button" type="button" onClick={() => toggleCoupon(coupon)}>{coupon.active ? "Deactivate" : "Activate"}</button></td></tr>)}</tbody></table></div> : !couponsError && <p>No coupons created yet.</p>}</div>}
           {["Sales reports", "Analytics", "Reports"].includes(section) && <div className="chart-card report-panel"><h3>Database report</h3><p>Report totals are calculated from saved order records.</p><p>{dashboardOrders.length} orders · {formatCurrency(orderValue)} recorded order value</p><button className="primary-button" type="button" onClick={() => { const rows = ["Order,Customer,Total,Status", ...dashboardOrders.map((order) => `${order.orderNumber},"${order.customerName || "Seller items"}",${order.total},${order.status}`)]; const link = document.createElement("a"); link.href = URL.createObjectURL(new Blob([rows.join("\n")], { type: "text/csv" })); link.download = "booknest-orders.csv"; link.click(); URL.revokeObjectURL(link.href); setNotice("Database order report downloaded."); }} disabled={ordersLoading || dashboardOrders.length === 0}>↓ Download order report</button></div>}
+          {section === "Sessions" && <SessionsPanel user={user} onSignedOutCurrent={onSignedOutCurrent} />}
         </section>
       </div>
     </main>
@@ -910,6 +1536,50 @@ function Dashboard({ role, user, inventory, onSaveBook, onDeleteBook, onBack }) 
 }
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "http://localhost:5000";
+const GUEST_CART_STORAGE_KEY = "booknest_guest_cart";
+
+let unauthorizedHandler = null;
+
+function readGuestCart() {
+  try {
+    const raw = window.localStorage.getItem(GUEST_CART_STORAGE_KEY);
+    if (!raw) return [];
+    const parsed = JSON.parse(raw);
+    if (!Array.isArray(parsed)) return [];
+    return parsed
+      .filter((item) => item && typeof item.id === "string" && Number.isInteger(item.quantity) && item.quantity >= 1 && item.quantity <= 10)
+      .slice(0, 50);
+  } catch {
+    return [];
+  }
+}
+
+function writeGuestCart(items) {
+  try {
+    if (!items || items.length === 0) {
+      window.localStorage.removeItem(GUEST_CART_STORAGE_KEY);
+    } else {
+      window.localStorage.setItem(GUEST_CART_STORAGE_KEY, JSON.stringify(items));
+    }
+  } catch {
+    // Ignore storage quota or privacy-mode errors.
+  }
+}
+
+function clearGuestCart() {
+  try {
+    window.localStorage.removeItem(GUEST_CART_STORAGE_KEY);
+  } catch {
+    // Ignore storage errors.
+  }
+}
+
+function mapServerCart(serverItems = []) {
+  return serverItems.map((item) => ({
+    id: item.bookId || item.id,
+    quantity: item.quantity,
+  }));
+}
 
 async function requestBookApi(path, { method = "GET", body, signal } = {}) {
   let response;
@@ -936,7 +1606,12 @@ async function requestBookApi(path, { method = "GET", body, signal } = {}) {
   }
 
   if (!response.ok) {
-    throw new Error(data.message || "The book request could not be completed.");
+    const err = new Error(data.message || "The book request could not be completed.");
+    err.status = response.status;
+    if (response.status === 401 && !path.startsWith("/api/auth/login") && !path.startsWith("/api/auth/signup")) {
+      unauthorizedHandler?.(err.message);
+    }
+    throw err;
   }
   if (!data.success) {
     throw new Error(data.message || "The book request could not be completed.");
@@ -968,12 +1643,27 @@ async function requestCurrentUser(signal) {
   return data.data.user;
 }
 
+const DEFAULT_STORE_POLICY = {
+  freeShippingThreshold: 4675,
+  standardShippingFee: 466.57,
+  estimatedDeliveryDays: "3–5 business days",
+  returnWindowDays: 7,
+  returnReasons: [
+    "Damaged book or packaging",
+    "Wrong item received",
+    "Missing pages or print defect",
+    "Not as described",
+    "Changed my mind",
+  ],
+};
+
 export default function App() {
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("All books");
   const [sortOrder, setSortOrder] = useState("featured");
   const [priceLimit, setPriceLimit] = useState(5610);
   const [user, setUser] = useState(null);
+  const [authLoaded, setAuthLoaded] = useState(false);
   const [authError, setAuthError] = useState("");
   const [activeView, setActiveView] = useState("home");
   const [inventory, setInventory] = useState([]);
@@ -990,6 +1680,8 @@ export default function App() {
   const [checkoutError, setCheckoutError] = useState("");
   const [orderConfirmation, setOrderConfirmation] = useState(null);
   const [orders, setOrders] = useState([]);
+  const [paymentConfig, setPaymentConfig] = useState(null);
+  const [storePolicy, setStorePolicy] = useState(DEFAULT_STORE_POLICY);
   const pathname = window.location.pathname.replace(/\/+$/, "") || "/";
   const authMode = pathname === "/signup" ? "signup" : pathname === "/login" ? "login" : pathname === "/forgot-password" ? "forgot" : null;
   const role = user?.role || "customer";
@@ -1002,7 +1694,7 @@ export default function App() {
     })
     .filter(Boolean);
   const subtotal = cartItems.reduce((total, item) => total + item.price * item.quantity, 0);
-  const shipping = subtotal === 0 || subtotal >= 4675 ? 0 : 466.57;
+  const shipping = subtotal === 0 || subtotal >= storePolicy.freeShippingThreshold ? 0 : storePolicy.standardShippingFee;
   const total = subtotal + shipping;
 
   useEffect(() => {
@@ -1039,21 +1731,118 @@ export default function App() {
       .catch((error) => {
         if (error instanceof Error && error.name === "AbortError") return;
         setAuthError(error instanceof Error ? error.message : "Could not load your account.");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setAuthLoaded(true);
       });
     return () => controller.abort();
   }, []);
 
   useEffect(() => {
+    unauthorizedHandler = (message) => {
+      if (!user) return;
+      setUser(null);
+      setCart([]);
+      setWishlist([]);
+      setOrders([]);
+      setNotifications([]);
+      setCartOpen(false);
+      setActiveView("home");
+      setAuthError(message || "Your session expired. Please sign in again.");
+    };
+    return () => {
+      unauthorizedHandler = null;
+    };
+  }, [user]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    requestBookApi("/api/payments/config", { signal: controller.signal })
+      .then((data) => setPaymentConfig(data.data))
+      .catch(() => {});
+    requestBookApi("/api/orders/policy", { signal: controller.signal })
+      .then((data) => {
+        if (data.data) setStorePolicy((current) => ({ ...current, ...data.data }));
+      })
+      .catch(() => {});
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    const params = new URLSearchParams(window.location.search);
+    const stripeSessionId = params.get("stripe_session_id");
+    const stripeCancelled = params.get("stripe_payment") === "cancelled";
+
+    if (stripeCancelled) {
+      window.history.replaceState({}, "", window.location.pathname);
+      setAccountDataError("Stripe checkout was cancelled. No payment was taken.");
+      return;
+    }
+
+    if (!stripeSessionId || !user?.id) return;
+
+    window.history.replaceState({}, "", window.location.pathname);
+    setCheckoutBusy(true);
+    requestBookApi("/api/payments/stripe/verify", {
+      method: "POST",
+      body: { sessionId: stripeSessionId },
+    })
+      .then((data) => {
+        finalizePlacedOrder(data.data);
+      })
+      .catch((error) => {
+        setAccountDataError(error instanceof Error ? error.message : "Could not verify your Stripe payment.");
+      })
+      .finally(() => {
+        setCheckoutBusy(false);
+      });
+  }, [user?.id]);
+
+  useEffect(() => {
+    if (!authLoaded) return undefined;
+
     if (!user?.id) {
       setWishlist([]);
       setOrders([]);
       setNotifications([]);
       setAccountDataError("");
+      setCart(readGuestCart());
       return undefined;
     }
 
     const controller = new AbortController();
     setAccountDataError("");
+
+    async function syncCartFromServer() {
+      const guestItems = readGuestCart();
+      if (guestItems.length > 0) {
+        clearGuestCart();
+        for (const item of guestItems) {
+          try {
+            await requestBookApi("/api/cart/items", {
+              method: "POST",
+              body: { bookId: item.id, quantity: item.quantity },
+              signal: controller.signal,
+            });
+          } catch (error) {
+            if (error instanceof Error && error.name === "AbortError") return;
+          }
+        }
+      }
+
+      try {
+        const cartRes = await requestBookApi("/api/cart", { signal: controller.signal });
+        if (Array.isArray(cartRes.data?.items)) {
+          setCart(mapServerCart(cartRes.data.items));
+        }
+      } catch (error) {
+        if (error instanceof Error && error.name === "AbortError") return;
+        setAccountDataError(error instanceof Error ? error.message : "Could not load your saved bag.");
+      }
+    }
+
+    syncCartFromServer();
+
     const collections = [
       { path: "/api/wishlist", update: (data) => setWishlist(data.data.bookIds) },
       { path: "/api/orders/mine", update: (data) => setOrders(data.data) },
@@ -1072,7 +1861,7 @@ export default function App() {
       }
     }));
     return () => controller.abort();
-  }, [user?.id]);
+  }, [authLoaded, user?.id]);
 
   async function saveCatalogBook(book, id) {
     const path = id ? `/api/books/${id}` : "/api/books";
@@ -1092,12 +1881,22 @@ export default function App() {
     setInventory((current) => current.filter((item) => item.id !== id));
   }
 
+  function clearClientSessionState(message = "") {
+    setUser(null);
+    setCart([]);
+    setWishlist([]);
+    setOrders([]);
+    setNotifications([]);
+    setCartOpen(false);
+    setActiveView("home");
+    if (message) setAuthError(message);
+  }
+
   async function handleLogout() {
     setAuthError("");
     try {
       await requestBookApi("/api/auth/logout", { method: "POST", body: {} });
-      setUser(null);
-      setActiveView("home");
+      clearClientSessionState();
     } catch (error) {
       setAuthError(error instanceof Error ? error.message : "Could not sign out.");
     }
@@ -1168,24 +1967,82 @@ export default function App() {
     document.getElementById("collection")?.scrollIntoView({ behavior: "smooth" });
   }
 
-  function addToCart(bookId) {
+  async function addToCart(bookId) {
+    setAccountDataError("");
+    if (user?.id) {
+      try {
+        const data = await requestBookApi("/api/cart/items", {
+          method: "POST",
+          body: { bookId, quantity: 1 },
+        });
+        if (Array.isArray(data.data?.items)) {
+          setCart(mapServerCart(data.data.items));
+        }
+      } catch (error) {
+        setAccountDataError(error instanceof Error ? error.message : "Could not add this book to your bag.");
+      }
+      return;
+    }
+
     setCart((currentCart) => {
       const existing = currentCart.find((item) => item.id === bookId);
       if (existing?.quantity >= 10) return currentCart;
-      if (existing) {
-        return currentCart.map((item) => item.id === bookId ? { ...item, quantity: item.quantity + 1 } : item);
-      }
-      return [...currentCart, { id: bookId, quantity: 1 }];
+      const nextCart = existing
+        ? currentCart.map((item) => item.id === bookId ? { ...item, quantity: item.quantity + 1 } : item)
+        : [...currentCart, { id: bookId, quantity: 1 }];
+      writeGuestCart(nextCart);
+      return nextCart;
     });
   }
 
-  function changeQuantity(bookId, quantity) {
-    setCart((currentCart) => quantity <= 0
-      ? currentCart.filter((item) => item.id !== bookId)
-      : currentCart.map((item) => item.id === bookId ? { ...item, quantity } : item));
+  async function changeQuantity(bookId, quantity) {
+    setAccountDataError("");
+    if (user?.id) {
+      try {
+        const data = await requestBookApi(`/api/cart/items/${encodeURIComponent(bookId)}`, {
+          method: "PATCH",
+          body: { quantity: Math.max(0, quantity) },
+        });
+        if (Array.isArray(data.data?.items)) {
+          setCart(mapServerCart(data.data.items));
+        }
+      } catch (error) {
+        setCheckoutError(error instanceof Error ? error.message : "Could not update bag quantity.");
+      }
+      return;
+    }
+
+    setCart((currentCart) => {
+      const nextCart = quantity <= 0
+        ? currentCart.filter((item) => item.id !== bookId)
+        : currentCart.map((item) => item.id === bookId ? { ...item, quantity } : item);
+      writeGuestCart(nextCart);
+      return nextCart;
+    });
   }
 
-  async function handleCheckout(event) {
+  function finalizePlacedOrder(result) {
+    setOrders((current) => {
+      if (current.some((existing) => existing.id === result.order.id)) return current;
+      return [result.order, ...current];
+    });
+    if (result.notification) {
+      setNotifications((current) => [result.notification, ...current]);
+    }
+    if (result.notificationWarning) setAccountDataError(result.notificationWarning);
+    setCatalogAttempt((current) => current + 1);
+    setCart([]);
+    setCartOpen(false);
+    setOrderConfirmation({
+      orderNumber: result.order.orderNumber,
+      paymentMethod: result.order.paymentMethod,
+      paymentStatus: result.order.paymentStatus,
+      paymentId: result.order.paymentId || "",
+      notificationWarning: result.notificationWarning,
+    });
+  }
+
+  async function handleCheckout(event, selectedMethod = "cod") {
     event.preventDefault();
     if (!user) {
       setCheckoutError("Sign in to save your order to your BookNest account.");
@@ -1204,23 +2061,87 @@ export default function App() {
     const couponCode = String(formData.get("couponCode") || "").trim().toUpperCase();
 
     try {
-      const data = await requestBookApi("/api/orders/cod", {
-        method: "POST",
-        body: { customer, items, couponCode },
-      });
-      setOrders((current) => [data.data.order, ...current]);
-      if (data.data.notification) {
-        setNotifications((current) => [data.data.notification, ...current]);
+      if (selectedMethod === "cod") {
+        const data = await requestBookApi("/api/orders/cod", {
+          method: "POST",
+          body: { customer, items, couponCode, clearCart: true },
+        });
+        finalizePlacedOrder(data.data);
+        return;
       }
-      if (data.data.notificationWarning) setAccountDataError(data.data.notificationWarning);
-      setCatalogAttempt((current) => current + 1);
-      setCart([]);
-      setCartOpen(false);
-      setOrderConfirmation({
-        orderNumber: data.data.order.orderNumber,
-        paymentMethod: data.data.order.paymentMethod,
-        notificationWarning: data.data.notificationWarning,
-      });
+
+      if (selectedMethod === "razorpay") {
+        const orderRes = await requestBookApi("/api/payments/razorpay/order", {
+          method: "POST",
+          body: { customer, items, couponCode, clearCart: true },
+        });
+        const rzpData = orderRes.data;
+
+        const loaded = await loadRazorpayScript();
+        if (!loaded || !window.Razorpay) {
+          throw new Error("Could not load Razorpay Checkout. Check your internet connection and try again.");
+        }
+
+        await new Promise((resolve, reject) => {
+          const rzp = new window.Razorpay({
+            key: rzpData.keyId,
+            amount: rzpData.amount,
+            currency: rzpData.currency || "INR",
+            name: "BookNest",
+            description: `Order payment (${items.reduce((sum, i) => sum + i.quantity, 0)} book(s))`,
+            order_id: rzpData.razorpayOrderId,
+            prefill: {
+              name: String(customer.name || ""),
+              email: String(customer.email || ""),
+              contact: String(customer.phone || ""),
+            },
+            theme: { color: "#263f31" },
+            handler: async (response) => {
+              try {
+                const verifyData = await requestBookApi("/api/payments/razorpay/verify", {
+                  method: "POST",
+                  body: {
+                    razorpay_order_id: response.razorpay_order_id,
+                    razorpay_payment_id: response.razorpay_payment_id,
+                    razorpay_signature: response.razorpay_signature,
+                  },
+                });
+                finalizePlacedOrder(verifyData.data);
+                resolve();
+              } catch (verifyError) {
+                reject(verifyError);
+              }
+            },
+            modal: {
+              ondismiss: () => {
+                reject(new Error("Razorpay checkout was cancelled. No payment was captured."));
+              },
+            },
+          });
+          rzp.on("payment.failed", (failure) => {
+            reject(new Error(failure?.error?.description || "Razorpay payment failed. Please try again."));
+          });
+          rzp.open();
+        });
+        return;
+      }
+
+      if (selectedMethod === "stripe") {
+        const sessionRes = await requestBookApi("/api/payments/stripe/session", {
+          method: "POST",
+          body: { customer, items, couponCode, clearCart: true },
+        });
+        const stripeData = sessionRes.data;
+
+        if (stripeData.url) {
+          window.location.assign(stripeData.url);
+          return;
+        }
+
+        throw new Error("Stripe did not return a checkout URL.");
+      }
+
+      throw new Error("Unsupported payment method selected.");
     } catch (error) {
       setCheckoutError(error instanceof Error ? error.message : "Checkout could not be started.");
     } finally {
@@ -1237,7 +2158,7 @@ export default function App() {
             <circle cx="7" cy="18" r="1.7" fill="currentColor" />
             <circle cx="18" cy="18" r="1.7" fill="currentColor" />
           </svg>
-          Free shipping on orders over ₹4,675
+          Free delivery over {formatCurrency(storePolicy.freeShippingThreshold)} ({formatCurrency(storePolicy.standardShippingFee)} standard) · Easy {storePolicy.returnWindowDays}-day returns
         </span>
       </div>
       <header className="site-header">
@@ -1277,7 +2198,7 @@ export default function App() {
 
       {authError && <p className="account-error" role="alert">{authError}</p>}
       {accountDataError && <p className="account-error" role="alert">{accountDataError}</p>}
-      {role !== "customer" && activeView !== "shop" ? <Dashboard role={role} user={user} inventory={inventory} onSaveBook={saveCatalogBook} onDeleteBook={deleteCatalogBook} onBack={() => setActiveView("shop")} /> : activeView !== "home" && activeView !== "shop" ? <CustomerHub view={activeView} books={inventory} wishlist={wishlist} orders={orders} notifications={notifications} onBack={() => setActiveView("home")} onWishlist={toggleWishlist} onDetails={setDetailBook} addToCart={addToCart} cart={cart} user={user} onAccountUpdate={setUser} onMarkNotificationRead={markNotificationRead} onMarkAllNotificationsRead={markAllNotificationsRead} /> : <main>
+      {role !== "customer" && activeView !== "shop" ? <Dashboard role={role} user={user} inventory={inventory} onSaveBook={saveCatalogBook} onDeleteBook={deleteCatalogBook} onBack={() => setActiveView("shop")} onSignedOutCurrent={() => clearClientSessionState("Signed out successfully.")} /> : activeView !== "home" && activeView !== "shop" ? <CustomerHub view={activeView} books={inventory} wishlist={wishlist} orders={orders} notifications={notifications} storePolicy={storePolicy} onBack={() => setActiveView("home")} onWishlist={toggleWishlist} onDetails={setDetailBook} addToCart={addToCart} cart={cart} user={user} onAccountUpdate={setUser} onSignedOutCurrent={() => clearClientSessionState("Signed out successfully.")} onOrderUpdate={(updatedOrder) => setOrders((current) => current.map((item) => item.id === updatedOrder.id ? updatedOrder : item))} onMarkNotificationRead={markNotificationRead} onMarkAllNotificationsRead={markAllNotificationsRead} /> : <main>
         <section className="hero page-width" aria-labelledby="hero-title">
           <div className="hero-copy">
             <p className="eyebrow"><Icon name="sparkle" size={18} /> The slow reading edit</p>
@@ -1408,10 +2329,12 @@ export default function App() {
           customer={user}
           busy={checkoutBusy}
           error={checkoutError}
+          paymentConfig={paymentConfig}
+          storePolicy={storePolicy}
         />
       )}
       {orderConfirmation && (
-        <OrderConfirmation order={orderConfirmation} onClose={() => setOrderConfirmation(null)} />
+        <OrderConfirmation order={orderConfirmation} storePolicy={storePolicy} onClose={() => setOrderConfirmation(null)} />
       )}
       <BookDetails book={detailBook} user={user} onClose={() => setDetailBook(null)} onAdd={addToCart} wishlisted={detailBook ? wishlist.includes(detailBook.id) : false} onWishlist={toggleWishlist} />
     </>
