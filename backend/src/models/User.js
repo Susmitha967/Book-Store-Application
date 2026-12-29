@@ -12,12 +12,31 @@ const sellerApplicationSchema = new mongoose.Schema(
   { _id: false }
 );
 
+const addressSchema = new mongoose.Schema(
+  {
+    label: { type: String, trim: true, maxlength: 40, default: "Home" },
+    fullName: { type: String, required: true, trim: true, maxlength: 100 },
+    phone: { type: String, required: true, trim: true, maxlength: 30 },
+    street: { type: String, required: true, trim: true, maxlength: 200 },
+    city: { type: String, required: true, trim: true, maxlength: 80 },
+    state: { type: String, required: true, trim: true, maxlength: 80 },
+    postalCode: { type: String, required: true, trim: true, maxlength: 20 },
+    country: { type: String, required: true, trim: true, maxlength: 80, default: "India" },
+    isDefault: { type: Boolean, default: false },
+  },
+  { _id: true }
+);
+
 const userSchema = new mongoose.Schema(
   {
     name: { type: String, required: true, trim: true, maxlength: 100 },
     email: { type: String, required: true, unique: true, lowercase: true, trim: true, maxlength: 254 },
+    phone: { type: String, trim: true, maxlength: 30, default: "" },
     passwordHash: { type: String, required: true, select: false },
     role: { type: String, required: true, enum: ["customer", "seller", "admin"], default: "customer" },
+    addresses: { type: [addressSchema], default: [] },
+    passwordResetTokenHash: { type: String, select: false },
+    passwordResetExpiresAt: { type: Date, select: false },
     sellerApplication: { type: sellerApplicationSchema, default: undefined },
     wishlist: [{ type: mongoose.Schema.Types.ObjectId, ref: "Book" }],
   },

@@ -16,7 +16,7 @@ export async function requireAuth(req, _res, next) {
     }
 
     const user = await User.findById(payload.sub)
-      .select("_id name email role sellerApplication.shopName sellerApplication.status")
+      .select("_id name email phone role sellerApplication.shopName sellerApplication.status")
       .lean();
     if (!user) {
       return next(new AppError("Your session is no longer valid. Please sign in again.", 401));
@@ -25,6 +25,7 @@ export async function requireAuth(req, _res, next) {
       id: user._id.toString(),
       name: user.name,
       email: user.email,
+      phone: user.phone || "",
       role: user.role,
       sellerApplication: user.sellerApplication || null,
     };

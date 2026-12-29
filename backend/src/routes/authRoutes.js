@@ -1,4 +1,5 @@
 import { Router } from "express";
+import { createHash, randomBytes } from "node:crypto";
 import bcrypt from "bcryptjs";
 import jwt from "jsonwebtoken";
 import env from "../config/env.js";
@@ -10,6 +11,34 @@ import { requireAuth } from "../middleware/auth.js";
 const router = Router();
 const passwordMinLength = 8;
 const sessionMaxAge = 30 * 24 * 60 * 60 * 1000;
+const resetTokenTtlMs = 15 * 60 * 1000;
+
+function isValidPassword(password) {
+  return (
+    typeof password === "string" &&
+    password.length >= passwordMinLength &&
+    Buffer.byteLength(password, "utf8") <= 72
+  );
+}
+
+function hashResetToken(token) {
+  return createHash("sha256").update(token).digest("hex");
+}
+
+function formatAddress(addr) {
+  return {
+    id: addr._id.toString(),
+    label: addr.label || "Home",
+    fullName: addr.fullName,
+    phone: addr.phone,
+    street: addr.street,
+    city: addr.city,
+    state: addr.state,
+    postalCode: addr.postalCode,
+    country: addr.country || "India",
+    isDefault: Boolean(addr.isDefault),
+  };
+}
 
 function setSessionCookie(res, user, { remember = false } = {}) {
   const token = jwt.sign(
@@ -31,6 +60,7 @@ function userResponse(user) {
     id: user._id.toString(),
     name: user.name,
     email: user.email,
+    phone: user.phone || "",
     role: user.role,
   };
 }
@@ -111,23 +141,30 @@ router.get("/me", requireAuth, (req, res) => {
 
 router.patch("/me", requireAuth, async (req, res, next) => {
   try {
-    const { name, email } = req.body || {};
+    const { name, email, phone } = req.body || {};
     if (
       typeof name !== "string" ||
       typeof email !== "string" ||
       !name.trim() ||
       name.trim().length > 100 ||
       !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim()) ||
-      email.trim().length > 254
+      email.trim().length > 254 ||
+      (phone !== undefined && (typeof phone !== "string" || phone.trim().length > 30))
     ) {
-      return next(new AppError("Enter a valid name and email address.", 400));
+      return next(new AppError("Enter a valid name, email address, and phone number.", 400));
     }
+
+    const updates = {
+      name: name.trim(),
+      email: email.trim().toLowerCase(),
+      ...(phone !== undefined ? { phone: phone.trim() } : {}),
+    };
 
     const user = await User.findByIdAndUpdate(
       req.user.id,
-      { $set: { name: name.trim(), email: email.trim().toLowerCase() } },
+      { $set: updates },
       { new: true, runValidators: true }
-    ).select("_id name email role sellerApplication.shopName sellerApplication.status").lean();
+    ).select("_id name email phone role sellerApplication.shopName sellerApplication.status").lean();
     if (!user) {
       return next(new AppError("Account not found.", 404));
     }
@@ -138,10 +175,227 @@ router.patch("/me", requireAuth, async (req, res, next) => {
           id: user._id.toString(),
           name: user.name,
           email: user.email,
+          phone: user.phone || "",
           role: user.role,
           sellerApplication: user.sellerApplication || null,
         },
       },
+    });
+  } catch (error) {
+    handleUserError(error, next);
+  }
+});
+
+router.patch("/password", requireAuth, async (req, res, next) => {
+  try {
+    const { currentPassword, newPassword } = req.body || {};
+    if (
+      typeof currentPassword !== "string" ||
+      !currentPassword ||
+      Buffer.byteLength(currentPassword, "utf8") > 72 ||
+      !isValidPassword(newPassword)
+    ) {
+      return next(
+        new AppError(
+          "Provide your current password and a new password (8 to 72 UTF-8 bytes).",
+          400
+        )
+      );
+    }
+
+    const user = await User.findById(req.user.id).select("+passwordHash");
+    if (!user || !(await bcrypt.compare(currentPassword, user.passwordHash))) {
+      return next(new AppError("Current password is incorrect.", 401));
+    }
+
+    user.passwordHash = await bcrypt.hash(newPassword, 12);
+    await user.save();
+    setSessionCookie(res, user);
+    res.status(200).json({ success: true, message: "Password updated successfully." });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post("/forgot-password", async (req, res, next) => {
+  try {
+    const { email } = req.body || {};
+    if (typeof email !== "string" || !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(email.trim())) {
+      return next(new AppError("Enter a valid email address.", 400));
+    }
+
+    const user = await User.findOne({ email: email.trim().toLowerCase() });
+    let devResetData = null;
+
+    if (user) {
+      const rawToken = randomBytes(32).toString("hex");
+      user.passwordResetTokenHash = hashResetToken(rawToken);
+      user.passwordResetExpiresAt = new Date(Date.now() + resetTokenTtlMs);
+      await user.save();
+
+      if (env.nodeEnv !== "production") {
+        devResetData = {
+          resetToken: rawToken,
+          resetUrl: `${env.clientUrl}/reset-password?token=${rawToken}`,
+          expiresAt: user.passwordResetExpiresAt.toISOString(),
+        };
+      }
+    }
+
+    res.status(200).json({
+      success: true,
+      message: "If an account exists for that email, password reset instructions have been generated.",
+      ...(devResetData ? { data: devResetData } : {}),
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post("/reset-password", async (req, res, next) => {
+  try {
+    const { token, password } = req.body || {};
+    if (typeof token !== "string" || !token.trim() || !isValidPassword(password)) {
+      return next(
+        new AppError("Provide a valid reset token and a password (8 to 72 UTF-8 bytes).", 400)
+      );
+    }
+
+    const tokenHash = hashResetToken(token.trim());
+    const user = await User.findOne({
+      passwordResetTokenHash: tokenHash,
+      passwordResetExpiresAt: { $gt: new Date() },
+    }).select("+passwordResetTokenHash +passwordResetExpiresAt");
+
+    if (!user) {
+      return next(new AppError("Password reset token is invalid or has expired.", 400));
+    }
+
+    user.passwordHash = await bcrypt.hash(password, 12);
+    user.passwordResetTokenHash = undefined;
+    user.passwordResetExpiresAt = undefined;
+    await user.save();
+
+    setSessionCookie(res, user);
+    res.status(200).json({
+      success: true,
+      message: "Password has been reset successfully.",
+      data: { user: userResponse(user) },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.get("/addresses", requireAuth, async (req, res, next) => {
+  try {
+    const user = await User.findById(req.user.id).select("addresses").lean();
+    if (!user) {
+      return next(new AppError("Account not found.", 404));
+    }
+    res.status(200).json({
+      success: true,
+      data: (user.addresses || []).map(formatAddress),
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post("/addresses", requireAuth, async (req, res, next) => {
+  try {
+    const { label, fullName, phone, street, city, state, postalCode, country, isDefault } = req.body || {};
+    const user = await User.findById(req.user.id);
+    if (!user) {
+      return next(new AppError("Account not found.", 404));
+    }
+
+    const makeDefault = isDefault === true || user.addresses.length === 0;
+    if (makeDefault) {
+      user.addresses.forEach((addr) => {
+        addr.isDefault = false;
+      });
+    }
+
+    user.addresses.push({
+      label,
+      fullName,
+      phone,
+      street,
+      city,
+      state,
+      postalCode,
+      country,
+      isDefault: makeDefault,
+    });
+    await user.save();
+
+    res.status(201).json({
+      success: true,
+      data: user.addresses.map(formatAddress),
+    });
+  } catch (error) {
+    handleUserError(error, next);
+  }
+});
+
+router.patch("/addresses/:addressId", requireAuth, async (req, res, next) => {
+  try {
+    const user = await User.findById(req.user.id);
+    if (!user) {
+      return next(new AppError("Account not found.", 404));
+    }
+
+    const address = user.addresses.id(req.params.addressId);
+    if (!address) {
+      return next(new AppError("Address not found.", 404));
+    }
+
+    const allowed = ["label", "fullName", "phone", "street", "city", "state", "postalCode", "country"];
+    allowed.forEach((field) => {
+      if (req.body?.[field] !== undefined) {
+        address[field] = req.body[field];
+      }
+    });
+
+    if (req.body?.isDefault === true) {
+      user.addresses.forEach((addr) => {
+        addr.isDefault = addr._id.equals(address._id);
+      });
+    }
+
+    await user.save();
+    res.status(200).json({
+      success: true,
+      data: user.addresses.map(formatAddress),
+    });
+  } catch (error) {
+    handleUserError(error, next);
+  }
+});
+
+router.delete("/addresses/:addressId", requireAuth, async (req, res, next) => {
+  try {
+    const user = await User.findById(req.user.id);
+    if (!user) {
+      return next(new AppError("Account not found.", 404));
+    }
+
+    const address = user.addresses.id(req.params.addressId);
+    if (!address) {
+      return next(new AppError("Address not found.", 404));
+    }
+
+    const wasDefault = address.isDefault;
+    address.deleteOne();
+    if (wasDefault && user.addresses.length > 0) {
+      user.addresses[0].isDefault = true;
+    }
+
+    await user.save();
+    res.status(200).json({
+      success: true,
+      data: user.addresses.map(formatAddress),
     });
   } catch (error) {
     handleUserError(error, next);
