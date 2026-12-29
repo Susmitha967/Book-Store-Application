@@ -4,6 +4,7 @@ import AppError from "../utils/AppError.js";
 import Book from "../models/Book.js";
 import User from "../models/User.js";
 import { requireAuth } from "../middleware/auth.js";
+import { formatCartResponse } from "./cartRoutes.js";
 
 const router = Router();
 router.use(requireAuth);
@@ -13,6 +14,53 @@ router.get("/", async (req, res, next) => {
     const user = await User.findById(req.user.id).select("wishlist").lean();
     if (!user) return next(new AppError("Account not found.", 404));
     res.status(200).json({ success: true, data: { bookIds: (user.wishlist || []).map(String) } });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post("/:bookId/move-to-cart", async (req, res, next) => {
+  try {
+    const { bookId } = req.params;
+    if (!mongoose.isValidObjectId(bookId)) {
+      return next(new AppError("A valid book is required.", 400));
+    }
+
+    const book = await Book.findById(bookId).select("title stock").lean();
+    if (!book) {
+      return next(new AppError("Book not found.", 404));
+    }
+
+    const user = await User.findById(req.user.id).select("wishlist cart");
+    if (!user) {
+      return next(new AppError("Account not found.", 404));
+    }
+
+    const existing = user.cart.find((item) => item.book.toString() === bookId);
+    const nextQty = (existing ? existing.quantity : 0) + 1;
+    if (nextQty > 10) {
+      return next(new AppError("A maximum of 10 copies per book can be added to the cart.", 400));
+    }
+    if (book.stock < nextQty) {
+      return next(new AppError(`${book.title} does not have enough stock.`, 409));
+    }
+
+    if (existing) {
+      existing.quantity = nextQty;
+    } else {
+      user.cart.push({ book: bookId, quantity: 1 });
+    }
+    user.wishlist = user.wishlist.filter((id) => id.toString() !== bookId);
+    await user.save();
+
+    const cart = await formatCartResponse(req.user.id);
+    res.status(200).json({
+      success: true,
+      data: {
+        bookIds: user.wishlist.map(String),
+        cart,
+      },
+    });
   } catch (error) {
     next(error);
   }
@@ -33,6 +81,53 @@ router.put("/:bookId", async (req, res, next) => {
     const user = await User.findByIdAndUpdate(req.user.id, update, { new: true }).select("wishlist").lean();
     if (!user) return next(new AppError("Account not found.", 404));
     res.status(200).json({ success: true, data: { bookIds: (user.wishlist || []).map(String) } });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post("/:bookId/move-to-cart", async (req, res, next) => {
+  try {
+    const { bookId } = req.params;
+    if (!mongoose.isValidObjectId(bookId)) {
+      return next(new AppError("A valid book is required.", 400));
+    }
+
+    const book = await Book.findById(bookId).select("title stock").lean();
+    if (!book) {
+      return next(new AppError("Book not found.", 404));
+    }
+
+    const user = await User.findById(req.user.id).select("wishlist cart");
+    if (!user) {
+      return next(new AppError("Account not found.", 404));
+    }
+
+    const existing = user.cart.find((item) => item.book.toString() === bookId);
+    const nextQty = (existing ? existing.quantity : 0) + 1;
+    if (nextQty > 10) {
+      return next(new AppError("A maximum of 10 copies per book can be added to the cart.", 400));
+    }
+    if (book.stock < nextQty) {
+      return next(new AppError(`${book.title} does not have enough stock.`, 409));
+    }
+
+    if (existing) {
+      existing.quantity = nextQty;
+    } else {
+      user.cart.push({ book: bookId, quantity: 1 });
+    }
+    user.wishlist = user.wishlist.filter((id) => id.toString() !== bookId);
+    await user.save();
+
+    const cart = await formatCartResponse(req.user.id);
+    res.status(200).json({
+      success: true,
+      data: {
+        bookIds: user.wishlist.map(String),
+        cart,
+      },
+    });
   } catch (error) {
     next(error);
   }

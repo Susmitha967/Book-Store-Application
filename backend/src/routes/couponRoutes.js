@@ -3,6 +3,7 @@ import mongoose from "mongoose";
 import AppError from "../utils/AppError.js";
 import Coupon from "../models/Coupon.js";
 import { requireAuth, requireRole } from "../middleware/auth.js";
+import { calculateCouponDiscount, validateCouponForSubtotal } from "../utils/checkoutHelper.js";
 
 const router = Router();
 
@@ -10,7 +11,12 @@ function couponResponse(coupon) {
   return {
     id: coupon._id.toString(),
     code: coupon.code,
+    discountType: coupon.discountType || "percentage",
     percent: coupon.percent,
+    flatAmount: coupon.flatAmount || 0,
+    minOrderAmount: coupon.minOrderAmount || 0,
+    expiresAt: coupon.expiresAt || null,
+    usageLimit: coupon.usageLimit ?? null,
     active: coupon.active,
     usageCount: coupon.usageCount,
     createdAt: coupon.createdAt,
@@ -23,9 +29,28 @@ router.post("/validate", async (req, res, next) => {
     if (!code || code.length > 24) {
       return next(new AppError("Enter a valid coupon code.", 400));
     }
-    const coupon = await Coupon.findOne({ code, active: true }).lean();
-    if (!coupon) return next(new AppError("That coupon is not valid or active.", 404));
-    res.status(200).json({ success: true, data: { coupon: couponResponse(coupon) } });
+
+    const rawSubtotal = req.body?.subtotal;
+    const subtotal = rawSubtotal !== undefined ? Number(rawSubtotal) : undefined;
+    if (subtotal !== undefined && (Number.isNaN(subtotal) || subtotal < 0)) {
+      return next(new AppError("Subtotal must be a non-negative number.", 400));
+    }
+
+    const coupon = await validateCouponForSubtotal(code, subtotal);
+    const discountAmount = subtotal !== undefined ? calculateCouponDiscount(coupon, subtotal) : undefined;
+
+    res.status(200).json({
+      success: true,
+      data: {
+        coupon: couponResponse(coupon),
+        ...(discountAmount !== undefined
+          ? {
+              discountAmount,
+              finalSubtotal: Math.max(0, Math.round((subtotal - discountAmount) * 100) / 100),
+            }
+          : {}),
+      },
+    });
   } catch (error) {
     next(error);
   }
@@ -44,24 +69,43 @@ router.get("/", async (_req, res, next) => {
 
 router.post("/", async (req, res, next) => {
   try {
-    const { code, percent } = req.body || {};
-    if (
-      typeof code !== "string" ||
-      !/^[A-Z0-9_-]{3,24}$/i.test(code.trim()) ||
-      !Number.isInteger(percent) ||
-      percent < 1 ||
-      percent > 80
-    ) {
-      return next(new AppError("Enter a 3–24 character coupon code and a discount from 1 to 80 percent.", 400));
+    const {
+      code,
+      discountType = "percentage",
+      percent,
+      flatAmount,
+      minOrderAmount = 0,
+      expiresAt = null,
+      usageLimit = null,
+    } = req.body || {};
+
+    if (typeof code !== "string" || !/^[A-Z0-9_-]{3,24}$/i.test(code.trim())) {
+      return next(new AppError("Enter a 3–24 character coupon code.", 400));
     }
+    if (!["percentage", "flat"].includes(discountType)) {
+      return next(new AppError("discountType must be percentage or flat.", 400));
+    }
+    if (discountType === "percentage" && (!Number.isInteger(percent) || percent < 1 || percent > 80)) {
+      return next(new AppError("Enter a percentage discount from 1 to 80.", 400));
+    }
+    if (discountType === "flat" && (typeof flatAmount !== "number" || flatAmount <= 0)) {
+      return next(new AppError("Enter a positive flat discount amount.", 400));
+    }
+
     const coupon = await Coupon.create({
       code: code.trim().toUpperCase(),
-      percent,
+      discountType,
+      percent: discountType === "percentage" ? percent : null,
+      flatAmount: discountType === "flat" ? flatAmount : 0,
+      minOrderAmount: Math.max(0, Number(minOrderAmount) || 0),
+      expiresAt: expiresAt ? new Date(expiresAt) : null,
+      usageLimit: usageLimit !== null && usageLimit !== undefined ? Number(usageLimit) : null,
       createdBy: req.user.id,
     });
     res.status(201).json({ success: true, data: couponResponse(coupon) });
   } catch (error) {
     if (error.code === 11000) return next(new AppError("That coupon code already exists.", 409));
+    if (error.name === "ValidationError") return next(new AppError(error.message, 400));
     next(error);
   }
 });

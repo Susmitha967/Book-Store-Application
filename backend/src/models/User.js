@@ -27,6 +27,14 @@ const addressSchema = new mongoose.Schema(
   { _id: true }
 );
 
+const cartItemSchema = new mongoose.Schema(
+  {
+    book: { type: mongoose.Schema.Types.ObjectId, ref: "Book", required: true },
+    quantity: { type: Number, required: true, min: 1, max: 10, default: 1 },
+  },
+  { _id: false }
+);
+
 const userSchema = new mongoose.Schema(
   {
     name: { type: String, required: true, trim: true, maxlength: 100 },
@@ -39,6 +47,7 @@ const userSchema = new mongoose.Schema(
     passwordResetExpiresAt: { type: Date, select: false },
     sellerApplication: { type: sellerApplicationSchema, default: undefined },
     wishlist: [{ type: mongoose.Schema.Types.ObjectId, ref: "Book" }],
+    cart: { type: [cartItemSchema], default: [] },
   },
   { timestamps: true }
 );
