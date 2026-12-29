@@ -6,6 +6,7 @@ import Coupon from "../models/Coupon.js";
 import Notification from "../models/Notification.js";
 import Order from "../models/Order.js";
 import User from "../models/User.js";
+import { sendOrderNotificationEmail } from "./mailer.js";
 
 export const FREE_SHIPPING_THRESHOLD = 4675;
 export const STANDARD_SHIPPING_FEE = 466.57;
@@ -254,6 +255,12 @@ export async function createOrderWithInventory({
         : "Order saved, but its notification could not be created.";
       console.error(`Notification creation failed for ${order.orderNumber}: ${notificationError.message}`);
     }
+
+    sendOrderNotificationEmail({
+      to: order.customerEmail,
+      subject: `BookNest Order Confirmation — ${order.orderNumber}`,
+      text: `Hi ${order.customerName}, your order ${order.orderNumber} (Total: INR ${order.total.toFixed(2)}) has been placed.`,
+    }).catch(() => {});
 
     return {
       order: orderResponse(order),

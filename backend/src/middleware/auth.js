@@ -16,10 +16,13 @@ export async function requireAuth(req, _res, next) {
     }
 
     const user = await User.findById(payload.sub)
-      .select("_id name email phone role sellerApplication.shopName sellerApplication.status")
+      .select("_id name email phone role isActive sellerApplication.shopName sellerApplication.status")
       .lean();
     if (!user) {
       return next(new AppError("Your session is no longer valid. Please sign in again.", 401));
+    }
+    if (user.isActive === false) {
+      return next(new AppError("Your account has been deactivated. Contact support.", 403));
     }
     req.user = {
       id: user._id.toString(),
@@ -36,6 +39,32 @@ export async function requireAuth(req, _res, next) {
     }
     return next(error);
   }
+}
+
+export async function optionalAuth(req, _res, next) {
+  const token = req.cookies?.[env.authCookieName];
+  if (!token) return next();
+
+  try {
+    const payload = jwt.verify(token, env.jwtSecret);
+    if (typeof payload === "object" && typeof payload.sub === "string") {
+      const user = await User.findById(payload.sub)
+        .select("_id name email phone role isActive")
+        .lean();
+      if (user && user.isActive !== false) {
+        req.user = {
+          id: user._id.toString(),
+          name: user.name,
+          email: user.email,
+          phone: user.phone || "",
+          role: user.role,
+        };
+      }
+    }
+  } catch {
+    // Ignore invalid/expired token for optional auth routes
+  }
+  return next();
 }
 
 export function requireRole(...roles) {

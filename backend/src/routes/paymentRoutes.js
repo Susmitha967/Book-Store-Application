@@ -2,9 +2,11 @@ import { createHmac, randomBytes, timingSafeEqual } from "node:crypto";
 import { Router } from "express";
 import env from "../config/env.js";
 import AppError from "../utils/AppError.js";
+import Notification from "../models/Notification.js";
 import Order from "../models/Order.js";
 import { requireAuth } from "../middleware/auth.js";
 import { buildCheckoutSummary, createOrderWithInventory } from "../utils/checkoutHelper.js";
+import { sendOrderNotificationEmail } from "../utils/mailer.js";
 
 const router = Router();
 
@@ -177,15 +179,45 @@ router.post("/razorpay/webhook", async (req, res, next) => {
 
     if (razorpayOrderId) {
       if (event === "payment.captured") {
-        await Order.updateOne(
+        const updatedOrder = await Order.findOneAndUpdate(
           { razorpayOrderId },
-          { $set: { paymentStatus: "paid", ...(paymentId ? { paymentId } : {}) } }
+          { $set: { paymentStatus: "paid", ...(paymentId ? { paymentId } : {}) } },
+          { new: true }
         );
+        if (updatedOrder) {
+          Notification.create({
+            user: updatedOrder.customer,
+            type: "payment",
+            title: "Payment received",
+            message: `Payment for order ${updatedOrder.orderNumber} was confirmed.`,
+            relatedId: updatedOrder._id,
+          }).catch(() => {});
+          sendOrderNotificationEmail({
+            to: updatedOrder.customerEmail,
+            subject: `BookNest Payment Confirmed — ${updatedOrder.orderNumber}`,
+            text: `Hi ${updatedOrder.customerName}, your payment for order ${updatedOrder.orderNumber} (INR ${updatedOrder.total.toFixed(2)}) has been confirmed.`,
+          }).catch(() => {});
+        }
       } else if (event === "payment.failed") {
-        await Order.updateOne(
+        const updatedOrder = await Order.findOneAndUpdate(
           { razorpayOrderId, paymentStatus: { $ne: "paid" } },
-          { $set: { paymentStatus: "failed" } }
+          { $set: { paymentStatus: "failed" } },
+          { new: true }
         );
+        if (updatedOrder) {
+          Notification.create({
+            user: updatedOrder.customer,
+            type: "payment",
+            title: "Payment failed",
+            message: `Payment for order ${updatedOrder.orderNumber} failed. Please retry.`,
+            relatedId: updatedOrder._id,
+          }).catch(() => {});
+          sendOrderNotificationEmail({
+            to: updatedOrder.customerEmail,
+            subject: `BookNest Payment Failed — ${updatedOrder.orderNumber}`,
+            text: `Hi ${updatedOrder.customerName}, the payment for order ${updatedOrder.orderNumber} failed. Please retry from your account.`,
+          }).catch(() => {});
+        }
       }
     }
 

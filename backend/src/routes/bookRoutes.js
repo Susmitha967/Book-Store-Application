@@ -1,7 +1,35 @@
 import { Router } from "express";
+import fs from "node:fs";
+import path from "node:path";
+import multer from "multer";
 import AppError from "../utils/AppError.js";
 import Book from "../models/Book.js";
-import { requireAuth, requireRole } from "../middleware/auth.js";
+import Order from "../models/Order.js";
+import User from "../models/User.js";
+import { optionalAuth, requireAuth, requireRole } from "../middleware/auth.js";
+
+const coverUploadDir = path.resolve("uploads", "covers");
+fs.mkdirSync(coverUploadDir, { recursive: true });
+
+const coverStorage = multer.diskStorage({
+  destination: (_req, _file, cb) => cb(null, coverUploadDir),
+  filename: (_req, file, cb) => {
+    const ext = path.extname(file.originalname).toLowerCase() || ".jpg";
+    cb(null, `cover-${Date.now()}-${Math.round(Math.random() * 1e6)}${ext}`);
+  },
+});
+
+const uploadCover = multer({
+  storage: coverStorage,
+  limits: { fileSize: 5 * 1024 * 1024 },
+  fileFilter: (_req, file, cb) => {
+    if (["image/jpeg", "image/png", "image/webp"].includes(file.mimetype)) {
+      cb(null, true);
+    } else {
+      cb(new AppError("Only JPEG, PNG, and WebP images are allowed.", 400));
+    }
+  },
+});
 
 const router = Router();
 const editableFields = [
@@ -157,6 +185,87 @@ router.get("/", async (req, res, next) => {
   }
 });
 
+router.get("/recommendations", optionalAuth, async (req, res, next) => {
+  try {
+    const limit = Math.min(24, Math.max(1, Number.parseInt(req.query.limit, 10) || 8));
+
+    if (!req.user) {
+      const topBooks = await Book.find({ stock: { $gt: 0 } })
+        .sort({ rating: -1, createdAt: -1 })
+        .limit(limit)
+        .lean();
+      return res.status(200).json({ success: true, data: topBooks.map(formatBook) });
+    }
+
+    const [user, orders] = await Promise.all([
+      User.findById(req.user.id).select("wishlist cart").lean(),
+      Order.find({ customer: req.user.id, status: { $ne: "cancelled" } })
+        .select("items")
+        .lean(),
+    ]);
+
+    const excludeIds = new Set();
+    const seedIds = new Set();
+
+    for (const id of user?.wishlist || []) {
+      excludeIds.add(id.toString());
+      seedIds.add(id.toString());
+    }
+    for (const item of user?.cart || []) {
+      if (item.book) {
+        excludeIds.add(item.book.toString());
+        seedIds.add(item.book.toString());
+      }
+    }
+    for (const order of orders) {
+      for (const item of order.items || []) {
+        if (item.bookId) {
+          excludeIds.add(item.bookId.toString());
+          seedIds.add(item.bookId.toString());
+        }
+      }
+    }
+
+    const seedBooks = seedIds.size > 0
+      ? await Book.find({ _id: { $in: [...seedIds] } }).select("category author").lean()
+      : [];
+
+    const preferredCategories = [...new Set(seedBooks.map((b) => b.category).filter(Boolean))];
+    const preferredAuthors = [...new Set(seedBooks.map((b) => b.author).filter(Boolean))];
+
+    let personalized = [];
+    if (preferredCategories.length > 0 || preferredAuthors.length > 0) {
+      personalized = await Book.find({
+        stock: { $gt: 0 },
+        _id: { $nin: [...excludeIds] },
+        $or: [
+          ...(preferredCategories.length > 0 ? [{ category: { $in: preferredCategories } }] : []),
+          ...(preferredAuthors.length > 0 ? [{ author: { $in: preferredAuthors } }] : []),
+        ],
+      })
+        .sort({ rating: -1, createdAt: -1 })
+        .limit(limit)
+        .lean();
+    }
+
+    if (personalized.length < limit) {
+      const takenIds = new Set([...excludeIds, ...personalized.map((b) => b._id.toString())]);
+      const fallback = await Book.find({
+        stock: { $gt: 0 },
+        _id: { $nin: [...takenIds] },
+      })
+        .sort({ rating: -1, createdAt: -1 })
+        .limit(limit - personalized.length)
+        .lean();
+      personalized = [...personalized, ...fallback];
+    }
+
+    return res.status(200).json({ success: true, data: personalized.map(formatBook) });
+  } catch (error) {
+    next(error);
+  }
+});
+
 router.get("/:id", async (req, res, next) => {
   try {
     const book = await Book.findById(req.params.id).lean();
@@ -168,6 +277,26 @@ router.get("/:id", async (req, res, next) => {
     handleBookError(error, next);
   }
 });
+
+router.post(
+  "/upload-cover",
+  requireAuth,
+  requireRole("seller", "admin"),
+  uploadCover.single("cover"),
+  (req, res, next) => {
+    if (!req.file) {
+      return next(new AppError("Please upload an image file under the 'cover' field.", 400));
+    }
+    res.status(201).json({
+      success: true,
+      data: {
+        coverUrl: `/uploads/covers/${req.file.filename}`,
+        filename: req.file.filename,
+        size: req.file.size,
+      },
+    });
+  }
+);
 
 router.post("/", requireAuth, requireRole("seller", "admin"), async (req, res, next) => {
   try {
