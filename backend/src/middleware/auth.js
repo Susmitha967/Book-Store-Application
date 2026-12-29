@@ -15,11 +15,19 @@ export async function requireAuth(req, _res, next) {
       return next(new AppError("Your session is invalid. Please sign in again.", 401));
     }
 
-    const user = await User.findById(payload.sub).select("_id name email role").lean();
+    const user = await User.findById(payload.sub)
+      .select("_id name email role sellerApplication.shopName sellerApplication.status")
+      .lean();
     if (!user) {
       return next(new AppError("Your session is no longer valid. Please sign in again.", 401));
     }
-    req.user = { id: user._id.toString(), name: user.name, email: user.email, role: user.role };
+    req.user = {
+      id: user._id.toString(),
+      name: user.name,
+      email: user.email,
+      role: user.role,
+      sellerApplication: user.sellerApplication || null,
+    };
     return next();
   } catch (error) {
     if (error instanceof jwt.JsonWebTokenError) {

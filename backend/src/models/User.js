@@ -1,11 +1,25 @@
 import mongoose from "mongoose";
 
+const sellerApplicationSchema = new mongoose.Schema(
+  {
+    shopName: { type: String, required: true, trim: true, maxlength: 100 },
+    message: { type: String, trim: true, maxlength: 1000, default: "" },
+    status: { type: String, required: true, enum: ["pending", "approved", "rejected"], default: "pending" },
+    submittedAt: { type: Date, required: true, default: Date.now },
+    reviewedAt: { type: Date },
+    reviewedBy: { type: mongoose.Schema.Types.ObjectId, ref: "User" },
+  },
+  { _id: false }
+);
+
 const userSchema = new mongoose.Schema(
   {
     name: { type: String, required: true, trim: true, maxlength: 100 },
     email: { type: String, required: true, unique: true, lowercase: true, trim: true, maxlength: 254 },
     passwordHash: { type: String, required: true, select: false },
     role: { type: String, required: true, enum: ["customer", "seller", "admin"], default: "customer" },
+    sellerApplication: { type: sellerApplicationSchema, default: undefined },
+    wishlist: [{ type: mongoose.Schema.Types.ObjectId, ref: "Book" }],
   },
   { timestamps: true }
 );

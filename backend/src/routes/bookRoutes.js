@@ -32,7 +32,11 @@ router.get("/", async (_req, res, next) => {
     const books = await Book.find().sort({ createdAt: 1, _id: 1 }).lean();
     res.status(200).json({
       success: true,
-      data: books.map(({ _id, ...book }) => ({ ...book, id: _id.toString() })),
+      data: books.map(({ _id, seller, ...book }) => ({
+        ...book,
+        sellerId: seller ? seller.toString() : null,
+        id: _id.toString(),
+      })),
     });
   } catch (error) {
     next(error);
@@ -41,11 +45,13 @@ router.get("/", async (_req, res, next) => {
 
 router.post("/", requireAuth, requireRole("seller", "admin"), async (req, res, next) => {
   try {
-    const book = await Book.create(getBookInput(req.body));
+    const input = getBookInput(req.body);
+    if (req.user.role === "seller") input.seller = req.user.id;
+    const book = await Book.create(input);
     const data = book.toObject();
     res.status(201).json({
       success: true,
-      data: { ...data, id: data._id.toString() },
+      data: { ...data, sellerId: data.seller?.toString() || null, id: data._id.toString() },
     });
   } catch (error) {
     handleBookError(error, next);
@@ -54,7 +60,9 @@ router.post("/", requireAuth, requireRole("seller", "admin"), async (req, res, n
 
 router.patch("/:id", requireAuth, requireRole("seller", "admin"), async (req, res, next) => {
   try {
-    const book = await Book.findByIdAndUpdate(req.params.id, getBookInput(req.body), {
+    const filter = { _id: req.params.id };
+    if (req.user.role === "seller") filter.seller = req.user.id;
+    const book = await Book.findOneAndUpdate(filter, getBookInput(req.body), {
       new: true,
       runValidators: true,
     }).lean();
@@ -63,7 +71,7 @@ router.patch("/:id", requireAuth, requireRole("seller", "admin"), async (req, re
     }
 
     const { _id, ...fields } = book;
-    res.status(200).json({ success: true, data: { ...fields, id: _id.toString() } });
+    res.status(200).json({ success: true, data: { ...fields, sellerId: book.seller?.toString() || null, id: _id.toString() } });
   } catch (error) {
     handleBookError(error, next);
   }
@@ -71,7 +79,9 @@ router.patch("/:id", requireAuth, requireRole("seller", "admin"), async (req, re
 
 router.delete("/:id", requireAuth, requireRole("seller", "admin"), async (req, res, next) => {
   try {
-    const book = await Book.findByIdAndDelete(req.params.id).lean();
+    const filter = { _id: req.params.id };
+    if (req.user.role === "seller") filter.seller = req.user.id;
+    const book = await Book.findOneAndDelete(filter).lean();
     if (!book) {
       return next(new AppError("Book not found.", 404));
     }

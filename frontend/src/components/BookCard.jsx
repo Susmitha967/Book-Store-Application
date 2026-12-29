@@ -1,12 +1,12 @@
 import React from "react";
+import { formatCurrency } from "../utils/currency.js";
+import BookCoverArt from "./BookCoverArt.jsx";
 
 export default function BookCard({ book, addToCart, cartQuantity, isWishlisted, onWishlist, onDetails }) {
   return (
     <article className="book-card">
       <button className={`book-cover ${book.cover}`} type="button" onClick={() => onDetails(book)} aria-label={`View ${book.title} details`}>
-        <span className="cover-mark">BN</span>
-        <span className="cover-title">{book.coverTitle}</span>
-        <span className="cover-author">{book.author.toUpperCase()}</span>
+        <BookCoverArt book={book} />
       </button>
       <button className={`wishlist-toggle${isWishlisted ? " saved" : ""}`} type="button" onClick={() => onWishlist(book.id)} aria-label={isWishlisted ? `Remove ${book.title} from wishlist` : `Add ${book.title} to wishlist`}>{isWishlisted ? "♥" : "♡"}</button>
       <div className="book-details">
@@ -15,7 +15,7 @@ export default function BookCard({ book, addToCart, cartQuantity, isWishlisted, 
         <p className="book-author">by {book.author}</p>
         <p className="book-rating"><span aria-label={`${book.rating} out of 5 stars`}>★★★★★</span> {book.rating}</p>
         <div className="book-buy">
-          <span className="book-price">${book.price.toFixed(2)}</span>
+          <span className="book-price">{formatCurrency(book.price)}</span>
           <button className="add-button" type="button" onClick={() => addToCart(book.id)} disabled={cartQuantity >= 10} aria-label={`Add ${book.title} to bag`}>
             {cartQuantity >= 10 ? "Bag limit reached" : <>Add to bag <span aria-hidden="true">+</span></>}
           </button>

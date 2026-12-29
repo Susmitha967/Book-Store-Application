@@ -10,21 +10,20 @@
     "seed:books": "node src/scripts/seedBooks.js",
     "convert:prices:inr": "node src/scripts/convertPricesToInr.js",
     "sync:book-covers": "node src/scripts/syncBookCovers.js",
-    "seed:staff": "node src/scripts/seedStaffUsers.js"
+    "create:first-admin": "node src/scripts/createFirstAdmin.js"
   },
   "dependencies": {
-    "cors": "^2.8.5",
     "bcryptjs": "^2.4.3",
     "cookie-parser": "^1.4.7",
+    "cors": "^2.8.5",
     "dotenv": "^16.4.7",
     "express": "^4.21.2",
     "helmet": "^8.0.0",
     "jsonwebtoken": "^9.0.2",
-    "mongoose": "^8.9.5",
+    "mongoose": "^9.13.7",
     "morgan": "^1.10.0"
   },
   "devDependencies": {
     "nodemon": "^3.1.9"
   }
 }
-

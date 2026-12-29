@@ -1,8 +1,9 @@
-import React, { useMemo, useState } from "react";
+import React, { useEffect, useMemo, useState } from "react";
 import BookCard from "../components/BookCard.jsx";
+import BookCoverArt from "../components/BookCoverArt.jsx";
 import Icon from "../components/Icon.jsx";
-import { books, categories } from "../data/books.js";
 import booknestMark from "../assets/booknest-mark.svg";
+import { formatCurrency } from "../utils/currency.js";
 
 function PasswordInput({ id, label, autoComplete, value, onChange, minLength }) {
   const [visible, setVisible] = useState(false);
@@ -19,6 +20,7 @@ function PasswordInput({ id, label, autoComplete, value, onChange, minLength }) 
           onChange={onChange}
           autoComplete={autoComplete}
           minLength={minLength}
+          maxLength={72}
           required
         />
         <button
@@ -40,8 +42,9 @@ function AuthPage({ mode }) {
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [feedback, setFeedback] = useState(null);
+  const [busy, setBusy] = useState(false);
 
-  function handleSubmit(event) {
+  async function handleSubmit(event) {
     event.preventDefault();
 
     if (isSignup && password !== confirmPassword) {
@@ -49,10 +52,27 @@ function AuthPage({ mode }) {
       return;
     }
 
-    setFeedback({
-      type: "info",
-      message: isForgot ? "If an account exists for that email, a reset link is on its way." : `Your ${isSignup ? "sign-up" : "sign-in"} form is ready to connect to BookNest authentication.`,
-    });
+    if (isForgot) {
+      setFeedback({ type: "info", message: "Password reset is not available yet. Please contact the store administrator." });
+      return;
+    }
+
+    const formData = new FormData(event.currentTarget);
+    const body = {
+      email: formData.get("email"),
+      password,
+      ...(isSignup ? { name: formData.get("name") } : { remember: formData.get("remember") === "on" }),
+    };
+    setBusy(true);
+    setFeedback(null);
+    try {
+      await requestBookApi(`/api/auth/${isSignup ? "signup" : "login"}`, { method: "POST", body });
+      window.location.assign("/");
+    } catch (error) {
+      setFeedback({ type: "error", message: error instanceof Error ? error.message : "Could not sign in." });
+    } finally {
+      setBusy(false);
+    }
   }
 
   return (
@@ -76,7 +96,7 @@ function AuthPage({ mode }) {
         <section className="auth-story" aria-label="BookNest reading note">
           <div className="auth-story-copy">
             <p className="eyebrow"><Icon name="sparkle" size={17} /> Your next chapter starts here</p>
-            <h1>{isSignup ? "Make a little room for reading." : isForgot ? "A fresh start is just around the page." : "Welcome back to your reading nook."}</h1>
+            <h1>{isSignup ? "Make a little room for reading." : isForgot ? "A fresh start is just around the page." : "Welcome back to your bookshelf."}</h1>
             <p>Keep your favorite stories close, and find new ones whenever you need them.</p>
           </div>
           <div className="auth-story-image" role="img" aria-label="A stack of books in a quiet reading space">
@@ -151,8 +171,8 @@ function AuthPage({ mode }) {
               </label>
             )}
 
-            <button type="submit" className="auth-submit">
-              {isSignup ? "Create account" : isForgot ? "Send reset link" : "Sign in"}
+            <button type="submit" className="auth-submit" disabled={busy}>
+              {busy ? "Please wait…" : isSignup ? "Create account" : isForgot ? "Send reset link" : "Sign in"}
               <span aria-hidden="true">→</span>
             </button>
 
@@ -190,20 +210,31 @@ function CheckoutDrawer({
   onClose,
   onQuantityChange,
   onSubmit,
+  customer,
   busy,
   error,
 }) {
-  const [paymentMethod, setPaymentMethod] = useState("razorpay");
   const [couponCode, setCouponCode] = useState("");
   const [couponPercent, setCouponPercent] = useState(0);
   const [couponMessage, setCouponMessage] = useState("");
+  const [couponBusy, setCouponBusy] = useState(false);
   const discountedTotal = total - subtotal * couponPercent / 100;
 
-  function applyCoupon() {
+  async function applyCoupon() {
     const code = couponCode.trim().toUpperCase();
-    const percent = code === "READMORE10" ? 10 : code === "WELCOME15" ? 15 : 0;
-    setCouponPercent(percent);
-    setCouponMessage(percent ? `${code} applied — ${percent}% off your books.` : "That code isn’t valid. Try READMORE10 or WELCOME15.");
+    setCouponBusy(true);
+    setCouponMessage("");
+    try {
+      const data = await requestBookApi("/api/coupons/validate", { method: "POST", body: { code } });
+      setCouponCode(data.data.coupon.code);
+      setCouponPercent(data.data.coupon.percent);
+      setCouponMessage(`${data.data.coupon.code} applied — ${data.data.coupon.percent}% off your books.`);
+    } catch (requestError) {
+      setCouponPercent(0);
+      setCouponMessage(requestError instanceof Error ? requestError.message : "That coupon is not valid.");
+    } finally {
+      setCouponBusy(false);
+    }
   }
 
   return (
@@ -231,7 +262,7 @@ function CheckoutDrawer({
                   <h3>{item.title}</h3>
                   <p>by {item.author}</p>
                   <div className="checkout-item-bottom">
-                    <span>${(item.price * item.quantity).toFixed(2)}</span>
+                    <span>{formatCurrency(item.price * item.quantity)}</span>
                     <div className="quantity-control" aria-label={`Quantity for ${item.title}`}>
                       <button
                         type="button"
@@ -254,8 +285,7 @@ function CheckoutDrawer({
 
           <div className="coupon-box">
             <label htmlFor="coupon-code">Have a little bookshop treat?</label>
-            <div><input id="coupon-code" name="couponCode" value={couponCode} onChange={(event) => setCouponCode(event.target.value)} placeholder="Enter a promo code" maxLength={24} /><button type="button" className="outline-button" onClick={applyCoupon}>Apply</button></div>
-            <small>Try READMORE10 or WELCOME15</small>
+            <div><input id="coupon-code" name="couponCode" value={couponCode} onChange={(event) => { setCouponCode(event.target.value); setCouponPercent(0); setCouponMessage(""); }} placeholder="Enter a promo code" maxLength={24} /><button type="button" className="outline-button" onClick={applyCoupon} disabled={couponBusy}>{couponBusy ? "Checking…" : "Apply"}</button></div>
             {couponMessage && <p className={couponPercent ? "coupon-success" : "checkout-error"} role={couponPercent ? "status" : "alert"}>{couponMessage}</p>}
           </div>
 
@@ -264,11 +294,11 @@ function CheckoutDrawer({
             <div className="checkout-fields">
               <label>
                 Full name
-                <input name="name" autoComplete="name" required maxLength={100} />
+                <input name="name" autoComplete="name" defaultValue={customer?.name || ""} required maxLength={100} />
               </label>
               <label>
                 Email
-                <input name="email" type="email" autoComplete="email" required maxLength={254} />
+                <input name="email" type="email" autoComplete="email" defaultValue={customer?.email || ""} required maxLength={254} />
               </label>
               <label>
                 Phone
@@ -284,27 +314,7 @@ function CheckoutDrawer({
           <fieldset className="checkout-section payment-options">
             <legend>Payment method</legend>
             <label className="payment-option">
-              <input
-                type="radio"
-                name="paymentMethod"
-                value="razorpay"
-                checked={paymentMethod === "razorpay"}
-                onChange={() => setPaymentMethod("razorpay")}
-              />
-              <span className="payment-option-copy">
-                <strong>Pay online with Razorpay</strong>
-                <span>Secure checkout with cards and supported wallets</span>
-              </span>
-              <span className="payment-badge">ONLINE</span>
-            </label>
-            <label className="payment-option">
-              <input
-                type="radio"
-                name="paymentMethod"
-                value="cod"
-                checked={paymentMethod === "cod"}
-                onChange={() => setPaymentMethod("cod")}
-              />
+              <input type="radio" name="paymentMethod" value="cod" defaultChecked />
               <span className="payment-option-copy">
                 <strong>Cash on delivery</strong>
                 <span>Pay when your books arrive</span>
@@ -314,19 +324,20 @@ function CheckoutDrawer({
           </fieldset>
 
           <div className="checkout-summary">
-            <div><span>Subtotal</span><span>${subtotal.toFixed(2)}</span></div>
-            {couponPercent > 0 && <div className="coupon-discount"><span>Coupon discount ({couponPercent}%)</span><span>−${(subtotal * couponPercent / 100).toFixed(2)}</span></div>}
-            <div><span>Shipping</span><span>{shipping === 0 ? "Free" : `$${shipping.toFixed(2)}`}</span></div>
-            <div className="checkout-total"><strong>Total</strong><strong>${discountedTotal.toFixed(2)}</strong></div>
+            <div><span>Subtotal</span><span>{formatCurrency(subtotal)}</span></div>
+            {couponPercent > 0 && <div className="coupon-discount"><span>Coupon discount ({couponPercent}%)</span><span>−{formatCurrency(subtotal * couponPercent / 100)}</span></div>}
+            <div><span>Shipping</span><span>{shipping === 0 ? "Free" : formatCurrency(shipping)}</span></div>
+            <div className="checkout-total"><strong>Total</strong><strong>{formatCurrency(discountedTotal)}</strong></div>
           </div>
 
+          {!customer && <p className="checkout-error" role="alert">Sign in to save your order to your account. <a href="/login">Sign in</a></p>}
           {error && <p className="checkout-error" role="alert">{error}</p>}
 
-          <button type="submit" className="auth-submit checkout-submit" disabled={busy || cartItems.length === 0}>
-            {busy ? "Preparing secure checkout…" : paymentMethod === "cod" ? "Place COD order" : "Continue to payment"}
+          <button type="submit" className="auth-submit checkout-submit" disabled={busy || cartItems.length === 0 || !customer}>
+            {busy ? "Saving your order…" : "Place COD order"}
             {!busy && <span aria-hidden="true">→</span>}
           </button>
-          <p className="checkout-security">Online payments are securely processed by Razorpay. Your card details never touch BookNest.</p>
+          <p className="checkout-security">Your order will be saved to your BookNest account.</p>
         </form>
       </aside>
     </div>
@@ -342,8 +353,9 @@ function OrderConfirmation({ order, onClose }) {
         <h2 id="confirmation-title">Your next story is on its way.</h2>
         <p>
           Order <strong>{order.orderNumber}</strong> is confirmed.
-          {order.paymentMethod === "cod" ? " Please pay the delivery person when it arrives." : " Your payment was verified securely."}
+          " Please pay the delivery person when it arrives."
         </p>
+        {order.notificationWarning && <p className="checkout-error" role="alert">{order.notificationWarning}</p>}
         <button type="button" className="auth-submit" onClick={onClose}>Continue browsing</button>
       </section>
     </div>
@@ -351,19 +363,126 @@ function OrderConfirmation({ order, onClose }) {
 }
 
 function downloadInvoice(order) {
-  const contents = `BOOKNEST INVOICE\nOrder: ${order.id}\nDate: ${order.date}\nItems: ${order.items}\nTotal: $${order.total.toFixed(2)}\nPayment: ${order.payment}\n`;
+  const contents = `BOOKNEST INVOICE\nOrder: ${order.orderNumber}\nDate: ${new Date(order.createdAt).toLocaleDateString()}\nItems: ${order.items.map((item) => `${item.title} x${item.quantity}`).join(", ")}\nTotal: ${formatCurrency(order.total)}\nPayment: ${order.paymentMethod.toUpperCase()}\n`;
   const link = document.createElement("a");
   link.href = URL.createObjectURL(new Blob([contents], { type: "text/plain" }));
-  link.download = `booknest-invoice-${order.id}.txt`;
+  link.download = `booknest-invoice-${order.orderNumber}.txt`;
   link.click();
   URL.revokeObjectURL(link.href);
 }
 
-function CustomerHub({ view, books, wishlist, orders, onBack, onWishlist, onDetails, addToCart, cart }) {
-  const [name, setName] = useState("Alex Morgan");
-  const [email, setEmail] = useState("alex.morgan@example.com");
+function SellerApplicationPanel({ user }) {
+  const [application, setApplication] = useState(null);
+  const [shopName, setShopName] = useState("");
+  const [message, setMessage] = useState("");
+  const [loading, setLoading] = useState(Boolean(user));
+  const [busy, setBusy] = useState(false);
+  const [error, setError] = useState("");
+  const [feedback, setFeedback] = useState("");
+
+  useEffect(() => {
+    if (!user) return undefined;
+    const controller = new AbortController();
+    requestBookApi("/api/seller-applications/mine", { signal: controller.signal })
+      .then((data) => setApplication(data.data.application))
+      .catch((requestError) => {
+        if (requestError instanceof Error && requestError.name === "AbortError") return;
+        setError(requestError instanceof Error ? requestError.message : "Could not load your seller application.");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setLoading(false);
+      });
+    return () => controller.abort();
+  }, [user]);
+
+  async function submitApplication(event) {
+    event.preventDefault();
+    setBusy(true);
+    setError("");
+    setFeedback("");
+    try {
+      const data = await requestBookApi("/api/seller-applications", {
+        method: "POST",
+        body: { shopName, message },
+      });
+      setApplication(data.data.application);
+      setFeedback("Your application was sent to the BookNest admin team.");
+    } catch (requestError) {
+      setError(requestError instanceof Error ? requestError.message : "Could not submit your application.");
+    } finally {
+      setBusy(false);
+    }
+  }
+
+  return (
+    <section className="portal-card seller-application-card">
+      <p className="eyebrow">BookNest seller program</p>
+      <h2>Become a seller</h2>
+      {!user ? (
+        <p className="portal-intro">Sign in to apply with your customer account. <a href="/login">Sign in</a></p>
+      ) : loading ? (
+        <p className="portal-intro">Loading your application…</p>
+      ) : application?.status === "pending" ? (
+        <p className="seller-application-status" role="status">Your application for <strong>{application.shopName}</strong> is pending admin review.</p>
+      ) : application?.status === "approved" ? (
+        <div><p className="seller-application-status" role="status">Your seller application was approved. Refresh to open your seller studio.</p><button className="primary-button" type="button" onClick={() => window.location.assign("/")}>Open seller studio <span>→</span></button></div>
+      ) : (
+        <>
+          <p className="portal-intro">{application?.status === "rejected" ? "Your previous application was not approved. You can update your details and apply again." : "Tell us about your shop. An admin will review your application before seller access is enabled."}</p>
+          <form className="profile-form" onSubmit={submitApplication}>
+            <label>Shop name<input value={shopName} onChange={(event) => setShopName(event.target.value)} required maxLength={100} /></label>
+            <label>About your shop<textarea value={message} onChange={(event) => setMessage(event.target.value)} rows="3" maxLength={1000} placeholder="What kinds of books do you plan to sell?" /></label>
+            <button type="submit" className="primary-button" disabled={busy}>{busy ? "Sending…" : "Submit seller application"} <span>→</span></button>
+          </form>
+        </>
+      )}
+      {error && <p className="checkout-error" role="alert">{error}</p>}
+      {feedback && <p className="inline-success" role="status">{feedback}</p>}
+    </section>
+  );
+}
+
+function CustomerHub({
+  view,
+  books,
+  wishlist,
+  orders,
+  notifications,
+  onBack,
+  onWishlist,
+  onDetails,
+  addToCart,
+  cart,
+  user,
+  onAccountUpdate,
+  onMarkNotificationRead,
+  onMarkAllNotificationsRead,
+}) {
+  const [name, setName] = useState(user?.name || "");
+  const [email, setEmail] = useState(user?.email || "");
   const [saved, setSaved] = useState(false);
+  const [profileSaving, setProfileSaving] = useState(false);
+  const [profileError, setProfileError] = useState("");
   const savedBooks = books.filter((book) => wishlist.includes(book.id));
+
+  async function saveProfile(event) {
+    event.preventDefault();
+    setProfileSaving(true);
+    setProfileError("");
+    setSaved(false);
+    try {
+      const data = await requestBookApi("/api/auth/me", {
+        method: "PATCH",
+        body: { name, email },
+      });
+      onAccountUpdate(data.data.user);
+      setSaved(true);
+    } catch (error) {
+      setProfileError(error instanceof Error ? error.message : "Could not save your profile.");
+    } finally {
+      setProfileSaving(false);
+    }
+  }
 
   return (
     <main className="portal page-width">
@@ -371,14 +490,17 @@ function CustomerHub({ view, books, wishlist, orders, onBack, onWishlist, onDeta
       {view === "profile" && (
         <section className="portal-card">
           <p className="eyebrow">Your BookNest account</p><h1>Your reading profile</h1>
-          <p className="portal-intro">Keep your details up to date for a smoother checkout.</p>
-          <form className="profile-form" onSubmit={(event) => { event.preventDefault(); setSaved(true); }}>
-            <label>Full name<input value={name} onChange={(event) => setName(event.target.value)} required maxLength={100} /></label>
-            <label>Email address<input type="email" value={email} onChange={(event) => setEmail(event.target.value)} required /></label>
-            <label>Delivery address<textarea rows="3" placeholder="Add your preferred delivery address" maxLength={250} /></label>
-            <button type="submit" className="primary-button">Save changes <span>→</span></button>
-            {saved && <p className="inline-success" role="status">Your profile has been updated.</p>}
-          </form>
+          {user ? <>
+            <p className="portal-intro">Keep your account details up to date.</p>
+            <form className="profile-form" onSubmit={saveProfile}>
+              <label>Full name<input value={name} onChange={(event) => setName(event.target.value)} required maxLength={100} /></label>
+              <label>Email address<input type="email" value={email} onChange={(event) => setEmail(event.target.value)} required maxLength={254} /></label>
+              <button type="submit" className="primary-button" disabled={profileSaving}>{profileSaving ? "Saving…" : "Save changes"} <span>→</span></button>
+              {profileError && <p className="checkout-error" role="alert">{profileError}</p>}
+              {saved && <p className="inline-success" role="status">Your profile has been updated.</p>}
+            </form>
+            <SellerApplicationPanel user={user} />
+          </> : <div className="portal-card"><p>Sign in or create a customer account to manage your profile and apply to become a seller.</p><a className="primary-button" href="/login">Sign in <span>→</span></a></div>}
         </section>
       )}
       {view === "wishlist" && (
@@ -389,83 +511,398 @@ function CustomerHub({ view, books, wishlist, orders, onBack, onWishlist, onDeta
       )}
       {view === "orders" && (
         <section><p className="eyebrow">Your bookshelf, in motion</p><h1>Order history</h1><p className="portal-intro">Track deliveries and revisit your past purchases.</p>
-          <div className="order-list">{orders.map((order) => <article className="order-card" key={order.id}><div className="order-heading"><div><strong>{order.id}</strong><span>Placed {order.date}</span></div><span className="order-status">{order.status}</span></div><p>{order.items}</p><div className="order-footer"><span>Total <strong>${order.total.toFixed(2)}</strong></span><span className="tracking-copy">📦 {order.tracking}</span><button className="outline-button" type="button" onClick={() => downloadInvoice(order)}>↓ Invoice</button></div></article>)}</div>
+          {!user ? <div className="portal-card"><p>Sign in to see orders from your account.</p><a className="primary-button" href="/login">Sign in <span>→</span></a></div> : orders.length ? <div className="order-list">{orders.map((order) => <article className="order-card" key={order.id}><div className="order-heading"><div><strong>{order.orderNumber}</strong><span>Placed {new Date(order.createdAt).toLocaleDateString()}</span></div><span className="order-status">{order.status}</span></div><p>{order.items.map((item) => `${item.title} × ${item.quantity}`).join(", ")}</p><div className="order-footer"><span>Total <strong>{formatCurrency(order.total)}</strong></span><span className="tracking-copy">{order.paymentMethod.toUpperCase()} · {order.paymentStatus}</span><button className="outline-button" type="button" onClick={() => downloadInvoice(order)}>↓ Invoice</button></div></article>)}</div> : <div className="portal-card"><p>Your order history will appear here after you place an order.</p></div>}
         </section>
       )}
       {view === "notifications" && (
-        <section><p className="eyebrow">The latest from your bookshop</p><h1>Notifications</h1><p className="portal-intro">A few little updates for your next chapter.</p>
-          <div className="notification-list"><article><span className="notification-dot" /><div><strong>Your order is on its way</strong><p>Order #BN-2048 has left our shop. Your books are expected this Thursday.</p><small>Today · Order update</small></div></article><article><span className="notification-dot" /><div><strong>A story you saved is waiting</strong><p>One of your wishlist favorites is still in stock. Happy reading!</p><small>Yesterday · Wishlist</small></div></article><article><span className="notification-dot read" /><div><strong>Welcome to BookNest</strong><p>Your reading nook is ready whenever you are.</p><small>Earlier · Welcome</small></div></article></div>
+        <section><div className="section-heading"><div><p className="eyebrow">The latest from your bookshop</p><h1>Notifications</h1><p className="portal-intro">Updates tied to your BookNest account.</p></div>{user && notifications.some((notification) => !notification.readAt) && <button className="outline-button" type="button" onClick={onMarkAllNotificationsRead}>Mark all read</button>}</div>
+          {!user ? <div className="portal-card"><p>Sign in to see your notifications.</p><a className="primary-button" href="/login">Sign in <span>→</span></a></div> : notifications.length ? <div className="notification-list">{notifications.map((notification) => <article key={notification.id} className={notification.readAt ? "notification-read" : ""}><span className={`notification-dot${notification.readAt ? " read" : ""}`} /><div><strong>{notification.title}</strong><p>{notification.message}</p><small>{new Date(notification.createdAt).toLocaleString()}</small>{!notification.readAt && <button className="notification-read-button" type="button" onClick={() => onMarkNotificationRead(notification.id)}>Mark read</button>}</div></article>)}</div> : <div className="portal-card"><p>No notifications yet. Account updates will appear here.</p></div>}
         </section>
       )}
     </main>
   );
 }
 
-function BookDetails({ book, rating, setRating, onClose, onAdd, wishlisted, onWishlist }) {
-  const [submitted, setSubmitted] = useState(false);
+function BookDetails({ book, user, onClose, onAdd, wishlisted, onWishlist }) {
+  const [rating, setRating] = useState(5);
+  const [reviewText, setReviewText] = useState("");
+  const [reviews, setReviews] = useState([]);
+  const [reviewsLoading, setReviewsLoading] = useState(false);
+  const [reviewBusy, setReviewBusy] = useState(false);
+  const [reviewError, setReviewError] = useState("");
+  const [reviewFeedback, setReviewFeedback] = useState("");
+
+  useEffect(() => {
+    if (!book) return undefined;
+    const controller = new AbortController();
+    setReviewsLoading(true);
+    setReviewError("");
+    requestBookApi(`/api/reviews?bookId=${encodeURIComponent(book.id)}`, { signal: controller.signal })
+      .then((data) => {
+        if (!Array.isArray(data.data)) throw new Error("The reviews API returned an invalid response.");
+        setReviews(data.data);
+      })
+      .catch((error) => {
+        if (error instanceof Error && error.name === "AbortError") return;
+        setReviewError(error instanceof Error ? error.message : "Could not load reviews.");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setReviewsLoading(false);
+      });
+    return () => controller.abort();
+  }, [book?.id]);
+
   if (!book) return null;
-  return <div className="details-overlay" role="presentation"><button className="details-backdrop" type="button" onClick={onClose} aria-label="Close book details" /><section className="details-card" role="dialog" aria-modal="true" aria-labelledby="details-title"><button type="button" className="drawer-close details-close" onClick={onClose} aria-label="Close details">×</button><div className={`details-cover book-cover ${book.cover}`}><span className="cover-mark">BN</span><span className="cover-title">{book.coverTitle}</span><span className="cover-author">{book.author.toUpperCase()}</span></div><div className="details-copy"><p className="eyebrow">{book.category} · {book.label}</p><h2 id="details-title">{book.title}</h2><p className="book-author">by {book.author}</p><p className="detail-rating"><span>★★★★★</span> {book.rating} <small> · Reader reviews</small></p><p className="details-description">A thoughtful, beautifully told story chosen by our booksellers. Find a quiet moment, settle in, and let this one take you somewhere new.</p><p className="isbn-line">ISBN {book.isbn} <span>·</span> Paperback <span>·</span> In stock ({book.stock})</p><div className="detail-actions"><strong>${book.price.toFixed(2)}</strong><button className="primary-button" type="button" onClick={() => onAdd(book.id)}>Add to bag <span>→</span></button><button type="button" className={`detail-heart${wishlisted ? " saved" : ""}`} onClick={() => onWishlist(book.id)} aria-label={wishlisted ? "Remove from wishlist" : "Add to wishlist"}>{wishlisted ? "♥" : "♡"}</button></div><form className="review-form" onSubmit={(event) => { event.preventDefault(); setSubmitted(true); }}><h3>Leave a little love</h3><label>Your rating <select value={rating} onChange={(event) => setRating(Number(event.target.value))}><option value="5">★★★★★ — Loved it</option><option value="4">★★★★☆ — Really enjoyed it</option><option value="3">★★★☆☆ — It was good</option><option value="2">★★☆☆☆ — Not for me</option><option value="1">★☆☆☆☆ — Disappointing</option></select></label><label>Your review<textarea placeholder="What did you think of this book?" rows="2" maxLength={500} required /></label><button className="outline-button" type="submit">Submit review</button>{submitted && <small className="inline-success" role="status">Thanks for sharing your thoughts!</small>}</form></div></section></div>;
+
+  async function submitReview(event) {
+    event.preventDefault();
+    if (!user) {
+      setReviewError("Sign in to save a review to your account.");
+      return;
+    }
+    setReviewBusy(true);
+    setReviewError("");
+    setReviewFeedback("");
+    try {
+      await requestBookApi("/api/reviews", {
+        method: "POST",
+        body: { bookId: book.id, rating, body: reviewText },
+      });
+      const data = await requestBookApi(`/api/reviews?bookId=${encodeURIComponent(book.id)}`);
+      setReviews(data.data);
+      setReviewText("");
+      setReviewFeedback("Your review was saved.");
+    } catch (error) {
+      setReviewError(error instanceof Error ? error.message : "Could not save your review.");
+    } finally {
+      setReviewBusy(false);
+    }
+  }
+
+  const displayedRating = reviews.length
+    ? (reviews.reduce((sum, review) => sum + review.rating, 0) / reviews.length).toFixed(1)
+    : book.rating;
+  return (
+    <div className="details-overlay" role="presentation">
+      <button className="details-backdrop" type="button" onClick={onClose} aria-label="Close book details" />
+      <section className="details-card" role="dialog" aria-modal="true" aria-labelledby="details-title">
+        <button type="button" className="drawer-close details-close" onClick={onClose} aria-label="Close details">×</button>
+        <div className={`details-cover book-cover ${book.cover}`}><BookCoverArt book={book} /></div>
+        <div className="details-copy">
+          <p className="eyebrow">{book.category} · {book.label}</p>
+          <h2 id="details-title">{book.title}</h2>
+          <p className="book-author">by {book.author}</p>
+          <p className="detail-rating"><span>★★★★★</span> {displayedRating} <small> · {reviews.length ? `${reviews.length} customer review${reviews.length === 1 ? "" : "s"}` : "Bookseller rating"}</small></p>
+          <p className="details-description">A thoughtful, beautifully told story chosen by our booksellers. Find a quiet moment, settle in, and let this one take you somewhere new.</p>
+          <p className="isbn-line">ISBN {book.isbn} <span>·</span> Paperback <span>·</span> In stock ({book.stock})</p>
+          <div className="detail-actions">
+            <strong>{formatCurrency(book.price)}</strong>
+            <button className="primary-button" type="button" onClick={() => onAdd(book.id)}>Add to bag <span>→</span></button>
+            <button type="button" className={`detail-heart${wishlisted ? " saved" : ""}`} onClick={() => onWishlist(book.id)} aria-label={wishlisted ? "Remove from wishlist" : "Add to wishlist"}>{wishlisted ? "♥" : "♡"}</button>
+          </div>
+          <section className="review-form" aria-label="Book reviews">
+            <h3>Reader reviews</h3>
+            {reviewsLoading ? <p>Loading reviews…</p> : reviews.length ? <div className="book-reviews">{reviews.map((review) => <article key={review.id}><strong>{review.userName}</strong><span>{"★".repeat(review.rating)}{"☆".repeat(5 - review.rating)}</span><p>{review.body}</p><small>{new Date(review.createdAt).toLocaleDateString()}</small></article>)}</div> : <p>No customer reviews yet.</p>}
+            {user ? <form onSubmit={submitReview}>
+              <h3>Share your review</h3>
+              <label>Your rating <select value={rating} onChange={(event) => setRating(Number(event.target.value))}><option value="5">★★★★★ — Loved it</option><option value="4">★★★★☆ — Really enjoyed it</option><option value="3">★★★☆☆ — It was good</option><option value="2">★★☆☆☆ — Not for me</option><option value="1">★☆☆☆☆ — Disappointing</option></select></label>
+              <label>Your review<textarea value={reviewText} onChange={(event) => setReviewText(event.target.value)} placeholder="What did you think of this book?" rows="2" maxLength={1000} required /></label>
+              <button className="outline-button" type="submit" disabled={reviewBusy}>{reviewBusy ? "Saving…" : "Save review"}</button>
+              {reviewFeedback && <small className="inline-success" role="status">{reviewFeedback}</small>}
+            </form> : <p><a href="/login">Sign in</a> to leave a review.</p>}
+            {reviewError && <p className="checkout-error" role="alert">{reviewError}</p>}
+          </section>
+        </div>
+      </section>
+    </div>
+  );
 }
 
 const dashboardSections = {
   seller: ["Overview", "Books & inventory", "Orders", "Sales reports"],
-  admin: ["Overview", "Users", "Sellers", "Books", "Categories", "Inventory", "Orders", "Payments", "Coupons", "Analytics", "Reports"],
+  admin: ["Overview", "Users", "Seller applications", "Sellers", "Books", "Categories", "Inventory", "Orders", "Payments", "Coupons", "Analytics", "Reports"],
 };
 
-function Dashboard({ role, inventory, setInventory, onBack }) {
+function Dashboard({ role, user, inventory, onSaveBook, onDeleteBook, onBack }) {
   const [section, setSection] = useState("Overview");
   const [showForm, setShowForm] = useState(false);
   const [editing, setEditing] = useState(null);
   const [notice, setNotice] = useState("");
-  const [report, setReport] = useState("This month");
+  const [actionError, setActionError] = useState("");
+  const [savingBook, setSavingBook] = useState(false);
+  const [users, setUsers] = useState([]);
+  const [usersLoading, setUsersLoading] = useState(false);
+  const [usersError, setUsersError] = useState("");
+  const [showStaffForm, setShowStaffForm] = useState(false);
+  const [savingStaff, setSavingStaff] = useState(false);
+  const [applications, setApplications] = useState([]);
+  const [applicationsLoading, setApplicationsLoading] = useState(false);
+  const [applicationsError, setApplicationsError] = useState("");
+  const [reviewingApplication, setReviewingApplication] = useState("");
+  const [dashboardOrders, setDashboardOrders] = useState([]);
+  const [ordersLoading, setOrdersLoading] = useState(false);
+  const [ordersError, setOrdersError] = useState("");
+  const [coupons, setCoupons] = useState([]);
+  const [couponsLoading, setCouponsLoading] = useState(false);
+  const [couponsError, setCouponsError] = useState("");
+  const [showCouponForm, setShowCouponForm] = useState(false);
+  const [savingCoupon, setSavingCoupon] = useState(false);
   const seller = role === "seller";
+  const displayName = user?.name || "BookNest";
+  const displayInitials = displayName.trim().split(/\s+/).slice(0, 2).map((part) => part.charAt(0)).join("").toUpperCase();
+  const shopName = user?.sellerApplication?.shopName || user?.name || "Seller account";
   const sections = dashboardSections[role];
-  const adminRows = {
-    Users: [["Alex Morgan", "Customer", "Active"], ["Jamie Lee", "Customer", "Active"], ["Taylor Reed", "Customer", "Review"]],
-    Sellers: [["North Star Books", "Seller", "Verified"], ["Paper & Pine", "Seller", "Verified"], ["The Reading Room", "Seller", "Pending"]],
-    Categories: [["Fiction", "248 titles", "Active"], ["Fantasy", "96 titles", "Active"], ["Nonfiction", "174 titles", "Active"]],
-    Orders: [["#BN-2048", "Alex Morgan", "$42.00", "Shipped"], ["#BN-2047", "Jamie Lee", "$28.00", "Processing"], ["#BN-2046", "Taylor Reed", "$65.00", "Delivered"]],
-    Payments: [["PAY-9317", "Razorpay", "$42.00", "Settled"], ["PAY-9316", "Card", "$28.00", "Settled"], ["PAY-9315", "COD", "$65.00", "Pending"]],
-    Coupons: [["READMORE10", "10% off", "238 uses"], ["FREESHIP", "Free shipping", "124 uses"], ["WELCOME15", "15% off", "86 uses"]],
-  };
-  const products = seller ? inventory.slice(0, 5) : inventory;
-  const isTableSection = ["Users", "Sellers", "Categories", "Orders", "Payments", "Coupons"].includes(section);
+  const products = seller ? inventory.filter((book) => book.sellerId === user?.id) : inventory;
+  const categories = [...new Set(inventory.map((book) => book.category).filter(Boolean))]
+    .sort((left, right) => left.localeCompare(right))
+    .map((category) => ({
+      name: category,
+      count: inventory.filter((book) => book.category === category).length,
+    }));
+  const orderValue = dashboardOrders
+    .filter((order) => order.status !== "cancelled")
+    .reduce((sum, order) => sum + order.total, 0);
 
-  function saveBook(event) {
+  useEffect(() => {
+    if (role !== "admin") return undefined;
+    const controller = new AbortController();
+    setUsersLoading(true);
+    setUsersError("");
+    requestBookApi("/api/users", { signal: controller.signal })
+      .then((data) => {
+        if (!Array.isArray(data.data)) {
+          throw new Error("The users API returned an invalid response.");
+        }
+        setUsers(data.data);
+      })
+      .catch((error) => {
+        if (error instanceof Error && error.name === "AbortError") return;
+        setUsersError(error instanceof Error ? error.message : "Could not load accounts.");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setUsersLoading(false);
+      });
+    return () => controller.abort();
+  }, [role]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    setOrdersLoading(true);
+    setOrdersError("");
+    requestBookApi(role === "admin" ? "/api/orders" : "/api/orders/mine", { signal: controller.signal })
+      .then((data) => {
+        if (!Array.isArray(data.data)) throw new Error("The orders API returned an invalid response.");
+        setDashboardOrders(data.data);
+      })
+      .catch((error) => {
+        if (error instanceof Error && error.name === "AbortError") return;
+        setOrdersError(error instanceof Error ? error.message : "Could not load orders.");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setOrdersLoading(false);
+      });
+    return () => controller.abort();
+  }, [role, user?.id]);
+
+  useEffect(() => {
+    if (role !== "admin") return undefined;
+    const controller = new AbortController();
+    setCouponsLoading(true);
+    setCouponsError("");
+    requestBookApi("/api/coupons", { signal: controller.signal })
+      .then((data) => {
+        if (!Array.isArray(data.data)) throw new Error("The coupons API returned an invalid response.");
+        setCoupons(data.data);
+      })
+      .catch((error) => {
+        if (error instanceof Error && error.name === "AbortError") return;
+        setCouponsError(error instanceof Error ? error.message : "Could not load coupons.");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setCouponsLoading(false);
+      });
+    return () => controller.abort();
+  }, [role]);
+
+  useEffect(() => {
+    if (role !== "admin") return undefined;
+    const controller = new AbortController();
+    setApplicationsLoading(true);
+    setApplicationsError("");
+    requestBookApi("/api/seller-applications", { signal: controller.signal })
+      .then((data) => {
+        if (!Array.isArray(data.data)) {
+          throw new Error("The seller applications API returned an invalid response.");
+        }
+        setApplications(data.data);
+      })
+      .catch((error) => {
+        if (error instanceof Error && error.name === "AbortError") return;
+        setApplicationsError(error instanceof Error ? error.message : "Could not load seller applications.");
+      })
+      .finally(() => {
+        if (!controller.signal.aborted) setApplicationsLoading(false);
+      });
+    return () => controller.abort();
+  }, [role]);
+
+  async function saveBook(event) {
     event.preventDefault();
     const form = new FormData(event.currentTarget);
+    const title = form.get("title").trim();
     const nextBook = {
-      id: editing ? editing.id : Date.now(),
-      title: form.get("title").trim(),
+      title,
       author: form.get("author").trim(),
-      category: form.get("category"),
+      category: form.get("category").trim(),
       price: Number(form.get("price")),
       label: editing ? editing.label : "New arrival",
       cover: editing ? editing.cover : "cover-sage",
-      coverTitle: (form.get("title").trim().toUpperCase().slice(0, 24)),
-      isbn: editing ? editing.isbn : "978-1-0000-0000-0",
+      coverTitle: title.toUpperCase().slice(0, 24),
+      isbn: form.get("isbn").trim(),
       rating: editing ? editing.rating : 5,
       stock: Number(form.get("stock")),
     };
-    setInventory((current) => editing ? current.map((book) => book.id === editing.id ? nextBook : book) : [nextBook, ...current]);
-    setShowForm(false);
-    setEditing(null);
-    setNotice(editing ? "Book details updated." : "Your new book is now in the catalog.");
+    setSavingBook(true);
+    setActionError("");
+    try {
+      await onSaveBook(nextBook, editing?.id);
+      setShowForm(false);
+      setEditing(null);
+      setNotice(editing ? "Book details updated." : "Your new book is now in the catalog.");
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "The book could not be saved.");
+    } finally {
+      setSavingBook(false);
+    }
+  }
+
+  async function createStaffUser(event) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    setSavingStaff(true);
+    setActionError("");
+    try {
+      const data = await requestBookApi("/api/users", {
+        method: "POST",
+        body: {
+          name: form.get("name"),
+          email: form.get("email"),
+          password: form.get("password"),
+          role: form.get("role"),
+        },
+      });
+      setUsers((current) => [data.data, ...current]);
+      setShowStaffForm(false);
+      setNotice(`${data.data.role} account created.`);
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "The staff account could not be created.");
+    } finally {
+      setSavingStaff(false);
+    }
+  }
+
+  async function reviewSellerApplication(application, decision) {
+    setReviewingApplication(application.userId);
+    setActionError("");
+    try {
+      await requestBookApi(`/api/seller-applications/${application.userId}/review`, {
+        method: "PATCH",
+        body: { decision },
+      });
+      setApplications((current) => current.filter((item) => item.userId !== application.userId));
+      if (decision === "approve") {
+        setUsers((current) => current.map((account) => account.id === application.userId
+          ? { ...account, role: "seller", sellerApplication: { shopName: application.shopName, status: "approved" } }
+          : account));
+      }
+      setNotice(`Seller application ${decision === "approve" ? "approved" : "rejected"}.`);
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "Could not review the seller application.");
+    } finally {
+      setReviewingApplication("");
+    }
+  }
+
+  async function createCoupon(event) {
+    event.preventDefault();
+    const form = new FormData(event.currentTarget);
+    setSavingCoupon(true);
+    setCouponsError("");
+    try {
+      const data = await requestBookApi("/api/coupons", {
+        method: "POST",
+        body: { code: form.get("code"), percent: Number(form.get("percent")) },
+      });
+      setCoupons((current) => [data.data, ...current]);
+      setShowCouponForm(false);
+      setNotice(`Coupon ${data.data.code} created.`);
+    } catch (error) {
+      setCouponsError(error instanceof Error ? error.message : "Could not create coupon.");
+    } finally {
+      setSavingCoupon(false);
+    }
+  }
+
+  async function toggleCoupon(coupon) {
+    setCouponsError("");
+    try {
+      const data = await requestBookApi(`/api/coupons/${coupon.id}`, {
+        method: "PATCH",
+        body: { active: !coupon.active },
+      });
+      setCoupons((current) => current.map((item) => item.id === coupon.id ? data.data : item));
+    } catch (error) {
+      setCouponsError(error instanceof Error ? error.message : "Could not update coupon.");
+    }
+  }
+
+  async function updateOrderStatus(order, status) {
+    setOrdersError("");
+    try {
+      const data = await requestBookApi(`/api/orders/${order.id}/status`, {
+        method: "PATCH",
+        body: { status },
+      });
+      setDashboardOrders((current) => current.map((item) => item.id === order.id ? data.data.order : item));
+      setNotice(`Order ${order.orderNumber} updated.`);
+    } catch (error) {
+      setOrdersError(error instanceof Error ? error.message : "Could not update the order.");
+    }
+  }
+
+  async function removeBook(book) {
+    if (!window.confirm(`Remove “${book.title}” from the catalog?`)) return;
+    setActionError("");
+    try {
+      await onDeleteBook(book.id);
+      setNotice("Book removed from the catalog.");
+    } catch (error) {
+      setActionError(error instanceof Error ? error.message : "The book could not be removed.");
+    }
   }
 
   return (
     <main className="dashboard page-width">
       <button type="button" className="portal-back" onClick={onBack}>← Return to bookstore</button>
-      <div className="dashboard-title"><div><p className="eyebrow">{seller ? "Seller studio" : "BookNest operations"}</p><h1>{seller ? "Your shop, at a glance." : "Good afternoon, Morgan."}</h1><p>{seller ? "Manage your shelf, orders, and shop performance." : "Here’s what’s happening across your bookstore today."}</p></div><span className="dashboard-avatar">{seller ? "NS" : "MO"}</span></div>
+      <div className="dashboard-title"><div><p className="eyebrow">{seller ? "Seller studio" : "BookNest operations"}</p><h1>{seller ? `Welcome, ${displayName}.` : `Good afternoon, ${displayName.split(/\s+/)[0]}.`}</h1><p>{seller ? "Manage your shelf, orders, and shop performance." : "Here’s what’s happening across your bookstore today."}</p></div><span className="dashboard-avatar">{displayInitials}</span></div>
       <div className="dashboard-layout">
-        <aside className="dashboard-sidebar"><span className="sidebar-label">{seller ? "YOUR SHOP" : "MANAGEMENT"}</span>{sections.map((item) => <button key={item} type="button" className={section === item ? "selected" : ""} onClick={() => { setSection(item); setNotice(""); }}>{item}<span>›</span></button>)}<div className="sidebar-shop"><span className="shop-avatar">{seller ? "NS" : "BN"}</span><div><strong>{seller ? "North Star Books" : "BookNest"}</strong><small>{seller ? "Verified seller" : "Administrator"}</small></div></div></aside>
+        <aside className="dashboard-sidebar"><span className="sidebar-label">{seller ? "YOUR SHOP" : "MANAGEMENT"}</span>{sections.map((item) => <button key={item} type="button" className={section === item ? "selected" : ""} onClick={() => { setSection(item); setNotice(""); }}>{item}<span>›</span></button>)}<div className="sidebar-shop"><span className="shop-avatar">{seller ? displayInitials : "BN"}</span><div><strong>{seller ? shopName : "BookNest"}</strong><small>{seller ? "Seller account" : "Administrator"}</small></div></div></aside>
         <section className="dashboard-content">
-          <div className="dashboard-section-heading"><div><h2>{section}</h2><p>{section === "Overview" ? "A quick look at your store's performance." : `Manage ${section.toLowerCase()} and keep everything running smoothly.`}</p></div>{(seller && section === "Books & inventory") || (!seller && section === "Books") ? <button className="primary-button dashboard-action" type="button" onClick={() => { setEditing(null); setShowForm((value) => !value); }}>＋ Add a book</button> : null}</div>
+          <div className="dashboard-section-heading"><div><h2>{section}</h2><p>{section === "Overview" ? "A live summary from your BookNest database." : `Manage ${section.toLowerCase()} and keep everything running smoothly.`}</p></div>{role === "admin" && section === "Users" ? <button className="primary-button dashboard-action" type="button" onClick={() => setShowStaffForm((value) => !value)}>＋ Add staff account</button> : role === "admin" && section === "Coupons" ? <button className="primary-button dashboard-action" type="button" onClick={() => setShowCouponForm((value) => !value)}>＋ Add coupon</button> : (seller && section === "Books & inventory") || (!seller && section === "Books") ? <button className="primary-button dashboard-action" type="button" onClick={() => { setEditing(null); setShowForm((value) => !value); }}>＋ Add a book</button> : null}</div>
           {notice && <p className="inline-success" role="status">{notice}</p>}
-          {section === "Overview" && <><div className="stat-grid"><article><span>Gross sales</span><strong>{seller ? "$4,820" : "$48,290"}</strong><small>↗ 12.8% from last month</small></article><article><span>Orders</span><strong>{seller ? "86" : "1,284"}</strong><small>↗ 8.2% from last month</small></article><article><span>Books in stock</span><strong>{inventory.reduce((sum, book) => sum + book.stock, 0)}</strong><small>{seller ? "Across your catalog" : "Across all sellers"}</small></article><article><span>Average order</span><strong>{seller ? "$38.40" : "$37.61"}</strong><small>↗ 3.4% from last month</small></article></div><div className="chart-card"><div className="chart-heading"><div><h3>Revenue overview</h3><p>Sales performance through the year</p></div><select value={report} onChange={(event) => setReport(event.target.value)} aria-label="Revenue reporting period"><option>This month</option><option>Last 6 months</option><option>This year</option></select></div><div className="bar-chart" aria-label="Revenue bar chart">{[44, 62, 51, 74, 58, 84, 66, 94, 70, 82, 61, 100].map((height, index) => <div key={index}><span style={{ height: `${height}%` }} /><small>{["Jan", "Feb", "Mar", "Apr", "May", "Jun", "Jul", "Aug", "Sep", "Oct", "Nov", "Dec"][index]}</small></div>)}</div></div><div className="dashboard-table-card"><h3>Recent orders</h3><div className="table-scroll"><table><thead><tr><th>Order</th><th>Customer</th><th>Total</th><th>Status</th></tr></thead><tbody>{adminRows.Orders.map((row) => <tr key={row[0]}>{row.map((cell) => <td key={cell}>{cell}</td>)}</tr>)}</tbody></table></div></div></>}
-          {(seller && section === "Books & inventory") || (!seller && section === "Books") || section === "Inventory" ? <><div className="inventory-toolbar"><span>{products.length} titles in your catalog</span><span>Low stock: {inventory.filter((book) => book.stock < 10).length}</span></div>{showForm && <form className="book-edit-form" onSubmit={saveBook}><label>Title<input name="title" defaultValue={editing?.title || ""} required maxLength={120} /></label><label>Author<input name="author" defaultValue={editing?.author || ""} required maxLength={80} /></label><label>Category<select name="category" defaultValue={editing?.category || "Fiction"}><option>Fiction</option><option>Fantasy</option><option>Nonfiction</option></select></label><label>Price ($)<input name="price" type="number" min="0.01" step="0.01" defaultValue={editing?.price || ""} required /></label><label>Stock<input name="stock" type="number" min="0" step="1" defaultValue={editing?.stock ?? ""} required /></label><div className="form-buttons"><button className="primary-button" type="submit">{editing ? "Save book" : "Add book"}</button><button className="outline-button" type="button" onClick={() => { setShowForm(false); setEditing(null); }}>Cancel</button></div></form>}<div className="dashboard-table-card"><div className="table-scroll"><table><thead><tr><th>Book</th><th>Category</th><th>Price</th><th>In stock</th><th>Actions</th></tr></thead><tbody>{products.map((book) => <tr key={book.id}><td><strong>{book.title}</strong><small className="table-subtext">{book.author}</small></td><td>{book.category}</td><td>${book.price.toFixed(2)}</td><td><span className={book.stock < 10 ? "stock-low" : ""}>{book.stock}</span></td><td><div className="row-actions"><button type="button" onClick={() => { setEditing(book); setShowForm(true); }}>Edit</button><button type="button" className="delete-action" onClick={() => { if (window.confirm(`Remove “${book.title}” from the catalog?`)) { setInventory((current) => current.filter((item) => item.id !== book.id)); setNotice("Book removed from the catalog."); } }}>Delete</button></div></td></tr>)}</tbody></table></div></div></> : null}
-          {isTableSection && <div className="dashboard-table-card"><div className="table-scroll"><table><thead><tr>{(section === "Users" ? ["Name", "Role", "Status"] : section === "Sellers" ? ["Seller", "Account", "Status"] : section === "Categories" ? ["Category", "Catalog", "Status"] : section === "Orders" ? ["Order", "Customer", "Total", "Status"] : section === "Payments" ? ["Reference", "Method", "Amount", "Status"] : ["Code", "Offer", "Redemptions"]).map((label) => <th key={label}>{label}</th>)}</tr></thead><tbody>{adminRows[section].map((row) => <tr key={row[0]}>{row.map((cell) => <td key={cell}>{cell}</td>)}</tr>)}</tbody></table></div>{section === "Coupons" && <button className="outline-button table-cta" type="button" onClick={() => setNotice("Coupon creation form is ready for your next promotion.")}>＋ Create coupon</button>}{section === "Orders" && <button className="outline-button table-cta" type="button" onClick={() => setNotice("Order status updated to Processing.")}>Update selected order</button>}</div>}
-          {["Sales reports", "Analytics", "Reports"].includes(section) && <div className="chart-card report-panel"><h3>{section === "Sales reports" ? "Shop sales report" : "Performance report"}</h3><p>Review revenue, order volume, and top-performing books for your selected period.</p><label>Report period <select value={report} onChange={(event) => setReport(event.target.value)}><option>This month</option><option>Last 6 months</option><option>This year</option></select></label><button className="primary-button" type="button" onClick={() => { const blob = new Blob([`BookNest ${section} — ${report}\nRevenue,$48,290\nOrders,1284\nBooks in stock,${inventory.length}`], { type: "text/csv" }); const link = document.createElement("a"); link.href = URL.createObjectURL(blob); link.download = "booknest-report.csv"; link.click(); URL.revokeObjectURL(link.href); setNotice("Your report has been downloaded."); }}>↓ Download report</button></div>}
+          {actionError && <p className="checkout-error" role="alert">{actionError}</p>}
+          {section === "Users" && showStaffForm && <form className="book-edit-form" onSubmit={createStaffUser}><label>Full name<input name="name" autoComplete="name" required maxLength={100} /></label><label>Email<input name="email" type="email" autoComplete="email" required maxLength={254} /></label><label>Password<input name="password" type="password" autoComplete="new-password" required minLength={8} maxLength={72} /></label><label>Role<select name="role" defaultValue="seller"><option value="seller">Seller</option><option value="admin">Admin</option></select></label><div className="form-buttons"><button className="primary-button" type="submit" disabled={savingStaff}>{savingStaff ? "Creating…" : "Create account"}</button><button className="outline-button" type="button" onClick={() => setShowStaffForm(false)} disabled={savingStaff}>Cancel</button></div></form>}
+          {section === "Coupons" && showCouponForm && <form className="book-edit-form" onSubmit={createCoupon}><label>Coupon code<input name="code" required minLength={3} maxLength={24} pattern="[A-Za-z0-9_-]+" /></label><label>Discount (%)<input name="percent" type="number" min="1" max="80" step="1" required /></label><div className="form-buttons"><button className="primary-button" type="submit" disabled={savingCoupon}>{savingCoupon ? "Creating…" : "Create coupon"}</button><button className="outline-button" type="button" onClick={() => setShowCouponForm(false)} disabled={savingCoupon}>Cancel</button></div></form>}
+          {section === "Sellers" && <div className="dashboard-table-card">{usersLoading ? <p>Loading seller accounts…</p> : usersError ? <p className="checkout-error" role="alert">{usersError}</p> : users.filter((account) => account.role === "seller").length ? <div className="table-scroll"><table><thead><tr><th>Name</th><th>Email</th><th>Shop</th><th>Created</th></tr></thead><tbody>{users.filter((account) => account.role === "seller").map((account) => <tr key={account.id}><td>{account.name}</td><td>{account.email}</td><td>{account.sellerApplication?.shopName || account.name}</td><td>{new Date(account.createdAt).toLocaleDateString()}</td></tr>)}</tbody></table></div> : <p>No seller accounts yet.</p>}</div>}
+          {section === "Seller applications" && <div className="dashboard-table-card">{applicationsLoading ? <p>Loading applications…</p> : applicationsError ? <p className="checkout-error" role="alert">{applicationsError}</p> : applications.length ? <div className="table-scroll"><table><thead><tr><th>Applicant</th><th>Shop</th><th>About</th><th>Submitted</th><th>Review</th></tr></thead><tbody>{applications.map((application) => <tr key={application.userId}><td><strong>{application.name}</strong><small className="table-subtext">{application.email}</small></td><td>{application.shopName}</td><td>{application.message || "—"}</td><td>{new Date(application.submittedAt).toLocaleDateString()}</td><td><div className="row-actions"><button type="button" disabled={reviewingApplication === application.userId} onClick={() => reviewSellerApplication(application, "approve")}>Approve</button><button type="button" className="delete-action" disabled={reviewingApplication === application.userId} onClick={() => reviewSellerApplication(application, "reject")}>Reject</button></div></td></tr>)}</tbody></table></div> : <p>No pending seller applications.</p>}</div>}
+          {section === "Overview" && <div className="stat-grid"><article><span>Books in catalog</span><strong>{products.length}</strong><small>Loaded from MongoDB</small></article><article><span>Orders</span><strong>{ordersLoading ? "…" : dashboardOrders.length}</strong><small>Saved orders</small></article><article><span>Order value</span><strong>{ordersLoading ? "…" : formatCurrency(orderValue)}</strong><small>Current order records</small></article><article><span>{seller ? "Books in stock" : "Accounts"}</span><strong>{seller ? products.reduce((sum, book) => sum + book.stock, 0) : usersLoading ? "…" : users.length}</strong><small>{seller ? "Your own listings" : "Registered database accounts"}</small></article>{ordersError && <p className="checkout-error" role="alert">{ordersError}</p>}</div>}
+          {(seller && section === "Books & inventory") || (!seller && section === "Books") || section === "Inventory" ? <><div className="inventory-toolbar"><span>{products.length} titles in your catalog</span><span>Low stock: {products.filter((book) => book.stock < 10).length}</span></div>{showForm && <form className="book-edit-form" onSubmit={saveBook}><label>Title<input name="title" defaultValue={editing?.title || ""} required maxLength={120} /></label><label>Author<input name="author" defaultValue={editing?.author || ""} required maxLength={80} /></label><label>Category<input name="category" defaultValue={editing?.category || "Fiction"} required maxLength={60} /></label><label>ISBN<input name="isbn" defaultValue={editing?.isbn || ""} required maxLength={17} /></label><label>Price (₹)<input name="price" type="number" min="0.01" step="0.01" defaultValue={editing?.price || ""} required /></label><label>Stock<input name="stock" type="number" min="0" step="1" defaultValue={editing?.stock ?? ""} required /></label><div className="form-buttons"><button className="primary-button" type="submit" disabled={savingBook}>{savingBook ? "Saving…" : editing ? "Save book" : "Add book"}</button><button className="outline-button" type="button" onClick={() => { setShowForm(false); setEditing(null); }} disabled={savingBook}>Cancel</button></div></form>}<div className="dashboard-table-card"><div className="table-scroll"><table><thead><tr><th>Book</th><th>Category</th><th>Price</th><th>In stock</th><th>Actions</th></tr></thead><tbody>{products.map((book) => <tr key={book.id}><td><strong>{book.title}</strong><small className="table-subtext">{book.author}</small></td><td>{book.category}</td><td>{formatCurrency(book.price)}</td><td><span className={book.stock < 10 ? "stock-low" : ""}>{book.stock}</span></td><td><div className="row-actions"><button type="button" onClick={() => { setEditing(book); setShowForm(true); }}>Edit</button><button type="button" className="delete-action" onClick={() => removeBook(book)}>Delete</button></div></td></tr>)}</tbody></table></div></div></> : null}
+          {section === "Users" && <div className="dashboard-table-card">{usersLoading ? <p>Loading accounts…</p> : usersError ? <p className="checkout-error" role="alert">{usersError}</p> : users.length ? <div className="table-scroll"><table><thead><tr><th>Name</th><th>Email</th><th>Role</th><th>Created</th></tr></thead><tbody>{users.map((account) => <tr key={account.id}><td>{account.name}</td><td>{account.email}</td><td>{account.role}</td><td>{new Date(account.createdAt).toLocaleDateString()}</td></tr>)}</tbody></table></div> : <p>No accounts are registered yet.</p>}</div>}
+          {section === "Categories" && <div className="dashboard-table-card"><div className="table-scroll"><table><thead><tr><th>Category</th><th>Books</th></tr></thead><tbody>{categories.map((item) => <tr key={item.name}><td>{item.name}</td><td>{item.count}</td></tr>)}</tbody></table></div></div>}
+          {section === "Orders" && <div className="dashboard-table-card">{ordersLoading ? <p>Loading orders…</p> : ordersError ? <p className="checkout-error" role="alert">{ordersError}</p> : dashboardOrders.length ? <div className="table-scroll"><table><thead><tr><th>Order</th>{!seller && <th>Customer</th>}<th>Total</th><th>Created</th><th>Status</th>{!seller && <th>Update</th>}</tr></thead><tbody>{dashboardOrders.map((order) => <tr key={order.id}><td>{order.orderNumber}</td>{!seller && <td>{order.customerName}</td>}<td>{formatCurrency(order.total)}</td><td>{new Date(order.createdAt).toLocaleDateString()}</td><td>{order.status}</td>{!seller && <td><select value={order.status} onChange={(event) => updateOrderStatus(order, event.target.value)} aria-label={`Update status for ${order.orderNumber}`}><option value="processing">Processing</option><option value="shipped">Shipped</option><option value="delivered">Delivered</option><option value="cancelled">Cancelled</option></select></td>}</tr>)}</tbody></table></div> : <p>No orders recorded yet.</p>}</div>}
+          {section === "Payments" && <div className="dashboard-table-card">{ordersLoading ? <p>Loading payments…</p> : ordersError ? <p className="checkout-error" role="alert">{ordersError}</p> : dashboardOrders.length ? <div className="table-scroll"><table><thead><tr><th>Order</th><th>Method</th><th>Payment status</th><th>Total</th></tr></thead><tbody>{dashboardOrders.map((order) => <tr key={order.id}><td>{order.orderNumber}</td><td>{order.paymentMethod.toUpperCase()}</td><td>{order.paymentStatus}</td><td>{formatCurrency(order.total)}</td></tr>)}</tbody></table></div> : <p>No payment records yet.</p>}</div>}
+          {section === "Coupons" && <div className="dashboard-table-card">{couponsError && <p className="checkout-error" role="alert">{couponsError}</p>}{couponsLoading ? <p>Loading coupons…</p> : coupons.length ? <div className="table-scroll"><table><thead><tr><th>Code</th><th>Discount</th><th>Uses</th><th>Status</th><th>Action</th></tr></thead><tbody>{coupons.map((coupon) => <tr key={coupon.id}><td>{coupon.code}</td><td>{coupon.percent}%</td><td>{coupon.usageCount}</td><td>{coupon.active ? "Active" : "Inactive"}</td><td><button className="outline-button" type="button" onClick={() => toggleCoupon(coupon)}>{coupon.active ? "Deactivate" : "Activate"}</button></td></tr>)}</tbody></table></div> : !couponsError && <p>No coupons created yet.</p>}</div>}
+          {["Sales reports", "Analytics", "Reports"].includes(section) && <div className="chart-card report-panel"><h3>Database report</h3><p>Report totals are calculated from saved order records.</p><p>{dashboardOrders.length} orders · {formatCurrency(orderValue)} recorded order value</p><button className="primary-button" type="button" onClick={() => { const rows = ["Order,Customer,Total,Status", ...dashboardOrders.map((order) => `${order.orderNumber},"${order.customerName || "Seller items"}",${order.total},${order.status}`)]; const link = document.createElement("a"); link.href = URL.createObjectURL(new Blob([rows.join("\n")], { type: "text/csv" })); link.download = "booknest-orders.csv"; link.click(); URL.revokeObjectURL(link.href); setNotice("Database order report downloaded."); }} disabled={ordersLoading || dashboardOrders.length === 0}>↓ Download order report</button></div>}
         </section>
       </div>
     </main>
@@ -474,17 +911,19 @@ function Dashboard({ role, inventory, setInventory, onBack }) {
 
 const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "http://localhost:5000";
 
-async function postCheckoutRequest(path, body) {
+async function requestBookApi(path, { method = "GET", body, signal } = {}) {
   let response;
   try {
     response = await fetch(`${API_BASE_URL}${path}`, {
-      method: "POST",
-      headers: { "Content-Type": "application/json" },
-      body: JSON.stringify(body),
+      method,
+      headers: body ? { "Content-Type": "application/json" } : undefined,
+      body: body ? JSON.stringify(body) : undefined,
+      credentials: "include",
+      signal,
     });
   } catch (error) {
     if (error instanceof TypeError) {
-      throw new Error("Could not reach checkout. Start the payment API and check VITE_API_BASE_URL.");
+      throw new Error("Could not reach the book API. Start the backend and check VITE_API_BASE_URL.");
     }
     throw error;
   }
@@ -493,60 +932,69 @@ async function postCheckoutRequest(path, body) {
   try {
     data = await response.json();
   } catch {
-    throw new Error("The checkout service returned an invalid response.");
+    throw new Error("The book API returned an invalid response.");
   }
 
   if (!response.ok) {
-    throw new Error(data.error || "The checkout request could not be completed.");
+    throw new Error(data.message || "The book request could not be completed.");
   }
-
+  if (!data.success) {
+    throw new Error(data.message || "The book request could not be completed.");
+  }
   return data;
 }
 
-function loadRazorpayCheckout() {
-  if (window.Razorpay) {
-    return Promise.resolve();
+async function requestCurrentUser(signal) {
+  let response;
+  try {
+    response = await fetch(`${API_BASE_URL}/api/auth/me`, { credentials: "include", signal });
+  } catch (error) {
+    if (error instanceof TypeError) {
+      throw new Error("Could not reach the account service. Start the backend and check VITE_API_BASE_URL.");
+    }
+    throw error;
   }
 
-  return new Promise((resolve, reject) => {
-    const script = document.createElement("script");
-    script.src = "https://checkout.razorpay.com/v1/checkout.js";
-    script.onload = () => {
-      if (window.Razorpay) {
-        resolve();
-      } else {
-        reject(new Error("Razorpay checkout did not initialize. Please try again."));
-      }
-    };
-    script.onerror = () => reject(new Error("Razorpay checkout could not be loaded. Please try again."));
-    document.body.appendChild(script);
-  });
+  if (response.status === 401) return null;
+  let data;
+  try {
+    data = await response.json();
+  } catch {
+    throw new Error("The account service returned an invalid response.");
+  }
+  if (!response.ok) {
+    throw new Error(data.message || "Could not load your account.");
+  }
+  return data.data.user;
 }
 
 export default function App() {
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("All books");
   const [sortOrder, setSortOrder] = useState("featured");
-  const [priceLimit, setPriceLimit] = useState(60);
-  const [role, setRole] = useState("customer");
+  const [priceLimit, setPriceLimit] = useState(5610);
+  const [user, setUser] = useState(null);
+  const [authError, setAuthError] = useState("");
   const [activeView, setActiveView] = useState("home");
-  const [inventory, setInventory] = useState(books);
+  const [inventory, setInventory] = useState([]);
+  const [catalogStatus, setCatalogStatus] = useState("loading");
+  const [catalogError, setCatalogError] = useState("");
+  const [catalogAttempt, setCatalogAttempt] = useState(0);
   const [wishlist, setWishlist] = useState([]);
   const [detailBook, setDetailBook] = useState(null);
-  const [reviewRating, setReviewRating] = useState(5);
-  const [reviewSent, setReviewSent] = useState(false);
+  const [notifications, setNotifications] = useState([]);
+  const [accountDataError, setAccountDataError] = useState("");
   const [cart, setCart] = useState([]);
   const [cartOpen, setCartOpen] = useState(false);
   const [checkoutBusy, setCheckoutBusy] = useState(false);
   const [checkoutError, setCheckoutError] = useState("");
   const [orderConfirmation, setOrderConfirmation] = useState(null);
-  const [orders, setOrders] = useState([
-    { id: "#BN-2048", date: "Dec 18, 2026", items: "The Creative Act, Small Things Like These", total: 48.99, payment: "Online payment", status: "On the way", tracking: "Tracking: BNX-2048-NA" },
-    { id: "#BN-1932", date: "Nov 02, 2026", items: "Tomorrow, and Tomorrow, and Tomorrow", total: 22.99, payment: "Cash on delivery", status: "Delivered", tracking: "Delivered Nov 06" },
-  ]);
+  const [orders, setOrders] = useState([]);
   const pathname = window.location.pathname.replace(/\/+$/, "") || "/";
   const authMode = pathname === "/signup" ? "signup" : pathname === "/login" ? "login" : pathname === "/forgot-password" ? "forgot" : null;
+  const role = user?.role || "customer";
   const cartCount = cart.reduce((total, item) => total + item.quantity, 0);
+  const unreadNotifications = notifications.filter((notification) => !notification.readAt).length;
   const cartItems = cart
     .map((item) => {
       const book = inventory.find((candidate) => candidate.id === item.id);
@@ -554,8 +1002,106 @@ export default function App() {
     })
     .filter(Boolean);
   const subtotal = cartItems.reduce((total, item) => total + item.price * item.quantity, 0);
-  const shipping = subtotal === 0 || subtotal >= 50 ? 0 : 4.99;
+  const shipping = subtotal === 0 || subtotal >= 4675 ? 0 : 466.57;
   const total = subtotal + shipping;
+
+  useEffect(() => {
+    const controller = new AbortController();
+
+    async function loadBooks() {
+      setCatalogStatus("loading");
+      setCatalogError("");
+      try {
+        const data = await requestBookApi("/api/books", { signal: controller.signal });
+        if (!Array.isArray(data.data)) {
+          throw new Error("The book catalog API returned an invalid response.");
+        }
+        setInventory(data.data);
+        setCatalogStatus("ready");
+      } catch (error) {
+        if (error instanceof Error && error.name === "AbortError") return;
+        setCatalogError(error instanceof Error ? error.message : "Could not load the book catalog.");
+        setCatalogStatus("error");
+      }
+    }
+
+    loadBooks();
+    return () => controller.abort();
+  }, [catalogAttempt]);
+
+  useEffect(() => {
+    const controller = new AbortController();
+    requestCurrentUser(controller.signal)
+      .then((currentUser) => {
+        setUser(currentUser);
+        setAuthError("");
+      })
+      .catch((error) => {
+        if (error instanceof Error && error.name === "AbortError") return;
+        setAuthError(error instanceof Error ? error.message : "Could not load your account.");
+      });
+    return () => controller.abort();
+  }, []);
+
+  useEffect(() => {
+    if (!user?.id) {
+      setWishlist([]);
+      setOrders([]);
+      setNotifications([]);
+      setAccountDataError("");
+      return undefined;
+    }
+
+    const controller = new AbortController();
+    setAccountDataError("");
+    const collections = [
+      { path: "/api/wishlist", update: (data) => setWishlist(data.data.bookIds) },
+      { path: "/api/orders/mine", update: (data) => setOrders(data.data) },
+      { path: "/api/notifications/mine", update: (data) => setNotifications(data.data) },
+    ];
+    Promise.all(collections.map(async ({ path, update }) => {
+      try {
+        const data = await requestBookApi(path, { signal: controller.signal });
+        if (!Array.isArray(path === "/api/wishlist" ? data.data.bookIds : data.data)) {
+          throw new Error(`The ${path.split("/").pop()} API returned an invalid response.`);
+        }
+        update(data);
+      } catch (error) {
+        if (error instanceof Error && error.name === "AbortError") return;
+        setAccountDataError(error instanceof Error ? error.message : "Could not load your account data.");
+      }
+    }));
+    return () => controller.abort();
+  }, [user?.id]);
+
+  async function saveCatalogBook(book, id) {
+    const path = id ? `/api/books/${id}` : "/api/books";
+    const data = await requestBookApi(path, {
+      method: id ? "PATCH" : "POST",
+      body: book,
+    });
+    const savedBook = data.data;
+    setInventory((current) => id
+      ? current.map((item) => item.id === id ? savedBook : item)
+      : [savedBook, ...current]);
+    return savedBook;
+  }
+
+  async function deleteCatalogBook(id) {
+    await requestBookApi(`/api/books/${id}`, { method: "DELETE" });
+    setInventory((current) => current.filter((item) => item.id !== id));
+  }
+
+  async function handleLogout() {
+    setAuthError("");
+    try {
+      await requestBookApi("/api/auth/logout", { method: "POST", body: {} });
+      setUser(null);
+      setActiveView("home");
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : "Could not sign out.");
+    }
+  }
 
   const visibleBooks = useMemo(() => {
     const normalizedQuery = query.trim().toLowerCase();
@@ -571,13 +1117,51 @@ export default function App() {
     if (sortOrder === "rating") return filtered.sort((a, b) => b.rating - a.rating);
     return filtered;
   }, [category, inventory, priceLimit, query, sortOrder]);
+  const availableCategories = useMemo(
+    () => ["All books", ...new Set(inventory.map((book) => book.category).filter(Boolean).sort((a, b) => a.localeCompare(b)))],
+    [inventory]
+  );
 
   if (authMode) {
     return <AuthPage mode={authMode} />;
   }
 
-  function toggleWishlist(bookId) {
-    setWishlist((current) => current.includes(bookId) ? current.filter((id) => id !== bookId) : [...current, bookId]);
+  async function toggleWishlist(bookId) {
+    if (!user) {
+      setAuthError("Sign in to save books to your wishlist.");
+      return;
+    }
+    setAuthError("");
+    try {
+      const data = await requestBookApi(`/api/wishlist/${bookId}`, {
+        method: "PUT",
+        body: { saved: !wishlist.includes(bookId) },
+      });
+      setWishlist(data.data.bookIds);
+    } catch (error) {
+      setAuthError(error instanceof Error ? error.message : "Could not update your wishlist.");
+    }
+  }
+
+  async function markNotificationRead(notificationId) {
+    try {
+      await requestBookApi(`/api/notifications/${notificationId}/read`, { method: "PATCH", body: {} });
+      setNotifications((current) => current.map((notification) => notification.id === notificationId
+        ? { ...notification, readAt: new Date().toISOString() }
+        : notification));
+    } catch (error) {
+      setAccountDataError(error instanceof Error ? error.message : "Could not update the notification.");
+    }
+  }
+
+  async function markAllNotificationsRead() {
+    try {
+      await requestBookApi("/api/notifications/read-all", { method: "PATCH", body: {} });
+      const readAt = new Date().toISOString();
+      setNotifications((current) => current.map((notification) => ({ ...notification, readAt })));
+    } catch (error) {
+      setAccountDataError(error instanceof Error ? error.message : "Could not update notifications.");
+    }
   }
 
   function scrollToBooks() {
@@ -603,6 +1187,10 @@ export default function App() {
 
   async function handleCheckout(event) {
     event.preventDefault();
+    if (!user) {
+      setCheckoutError("Sign in to save your order to your BookNest account.");
+      return;
+    }
     setCheckoutBusy(true);
     setCheckoutError("");
     const formData = new FormData(event.currentTarget);
@@ -613,64 +1201,26 @@ export default function App() {
       address: formData.get("address"),
     };
     const items = cart.map(({ id, quantity }) => ({ id, quantity }));
-    const paymentMethod = formData.get("paymentMethod");
     const couponCode = String(formData.get("couponCode") || "").trim().toUpperCase();
-    const couponPercent = couponCode === "READMORE10" ? 10 : couponCode === "WELCOME15" ? 15 : 0;
-    const orderTotal = total - subtotal * couponPercent / 100;
 
     try {
-      if (paymentMethod === "cod") {
-        const order = await postCheckoutRequest("/api/orders/cod", { customer, items, couponCode });
-        setOrders((current) => [{ id: order.orderNumber || `#BN-${Date.now().toString().slice(-4)}`, date: new Date().toLocaleDateString(), items: cartItems.map((item) => item.title).join(", "), total: orderTotal, payment: "Cash on delivery", status: "Processing", tracking: "Tracking details will be shared soon" }, ...current]);
-        setCart([]);
-        setCartOpen(false);
-        setOrderConfirmation({ orderNumber: order.orderNumber, paymentMethod: "cod" });
-        return;
+      const data = await requestBookApi("/api/orders/cod", {
+        method: "POST",
+        body: { customer, items, couponCode },
+      });
+      setOrders((current) => [data.data.order, ...current]);
+      if (data.data.notification) {
+        setNotifications((current) => [data.data.notification, ...current]);
       }
-
-      const order = await postCheckoutRequest("/api/payments/razorpay/order", { customer, items, couponCode });
-      await loadRazorpayCheckout();
-      const checkout = new window.Razorpay({
-        key: order.keyId,
-        amount: order.amount,
-        currency: order.currency,
-        name: "BookNest",
-        description: "A shelf full of good stories",
-        order_id: order.razorpayOrderId,
-        prefill: {
-          name: customer.name,
-          email: customer.email,
-          contact: customer.phone,
-        },
-        theme: { color: "#263f31" },
-        handler: async (payment) => {
-          setCheckoutBusy(true);
-          setCheckoutError("");
-          try {
-            const verified = await postCheckoutRequest("/api/payments/razorpay/verify", {
-              razorpay_order_id: payment.razorpay_order_id,
-              razorpay_payment_id: payment.razorpay_payment_id,
-              razorpay_signature: payment.razorpay_signature,
-            });
-            setOrders((current) => [{ id: verified.orderNumber || `#BN-${Date.now().toString().slice(-4)}`, date: new Date().toLocaleDateString(), items: cartItems.map((item) => item.title).join(", "), total: orderTotal, payment: "Online payment", status: "Processing", tracking: "Tracking details will be shared soon" }, ...current]);
-            setCart([]);
-            setCartOpen(false);
-            setOrderConfirmation({ orderNumber: verified.orderNumber, paymentMethod: "razorpay" });
-          } catch (error) {
-            setCheckoutError(error instanceof Error ? error.message : "Payment verification failed. Contact support before retrying.");
-          } finally {
-            setCheckoutBusy(false);
-          }
-        },
-        modal: {
-          ondismiss: () => setCheckoutBusy(false),
-        },
+      if (data.data.notificationWarning) setAccountDataError(data.data.notificationWarning);
+      setCatalogAttempt((current) => current + 1);
+      setCart([]);
+      setCartOpen(false);
+      setOrderConfirmation({
+        orderNumber: data.data.order.orderNumber,
+        paymentMethod: data.data.order.paymentMethod,
+        notificationWarning: data.data.notificationWarning,
       });
-
-      checkout.on("payment.failed", (payment) => {
-        setCheckoutError(payment.error?.description || "Payment was not completed. You can try again or choose cash on delivery.");
-      });
-      checkout.open();
     } catch (error) {
       setCheckoutError(error instanceof Error ? error.message : "Checkout could not be started.");
     } finally {
@@ -687,21 +1237,21 @@ export default function App() {
             <circle cx="7" cy="18" r="1.7" fill="currentColor" />
             <circle cx="18" cy="18" r="1.7" fill="currentColor" />
           </svg>
-          Free shipping on orders over $50
+          Free shipping on orders over ₹4,675
         </span>
       </div>
       <header className="site-header">
-        <button className="brand brand-button" type="button" onClick={() => { setActiveView("home"); setRole("customer"); }} aria-label="BookNest home">
+        <button className="brand brand-button" type="button" onClick={() => setActiveView(role === "customer" ? "home" : "shop")} aria-label="BookNest home">
           <img className="brand-mark" src={booknestMark} alt="" />
           <span>BookNest</span>
         </button>
-        <nav className="main-nav" aria-label="Main navigation">
-          <button type="button" onClick={() => { setRole("customer"); setActiveView("home"); setTimeout(scrollToBooks, 0); }}>Browse</button>
-          <button type="button" onClick={() => { setRole("customer"); setActiveView("home"); setTimeout(() => document.getElementById("categories")?.scrollIntoView({ behavior: "smooth" }), 0); }}>Categories</button>
-          <button type="button" onClick={() => { setRole("customer"); setActiveView("home"); setTimeout(() => document.getElementById("bestsellers")?.scrollIntoView({ behavior: "smooth" }), 0); }}>Bestsellers</button>
-          <a href="/login">Sign in</a>
-        </nav>
-        {role === "customer" && activeView === "home" ? <label className="search-box">
+        {(role === "customer" || activeView === "shop") && <nav className="main-nav" aria-label="Main navigation">
+          <button type="button" onClick={() => { setActiveView(role === "customer" ? "home" : "shop"); setTimeout(scrollToBooks, 0); }}>Browse</button>
+          <button type="button" onClick={() => { setActiveView(role === "customer" ? "home" : "shop"); setTimeout(() => document.getElementById("categories")?.scrollIntoView({ behavior: "smooth" }), 0); }}>Categories</button>
+          <button type="button" onClick={() => { setActiveView(role === "customer" ? "home" : "shop"); setTimeout(() => document.getElementById("bestsellers")?.scrollIntoView({ behavior: "smooth" }), 0); }}>Bestsellers</button>
+          {!user && <a href="/login">Sign in</a>}
+        </nav>}
+        {(role === "customer" && activeView === "home") || activeView === "shop" ? <label className="search-box">
           <Icon name="search" />
           <input
             type="search"
@@ -715,17 +1265,19 @@ export default function App() {
         <div className="header-actions">
           {role === "customer" && <>
             <button type="button" className={`header-icon-button${activeView === "wishlist" ? " active" : ""}`} onClick={() => setActiveView(activeView === "wishlist" ? "home" : "wishlist")} aria-label={`Wishlist, ${wishlist.length} saved books`} title="Wishlist">♡<span className="action-count">{wishlist.length}</span></button>
-            <button type="button" className={`header-icon-button notification-button${activeView === "notifications" ? " active" : ""}`} onClick={() => setActiveView(activeView === "notifications" ? "home" : "notifications")} aria-label="Notifications" title="Notifications"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9" /><path d="M10 21h4" /></svg><i /></button>
-            <button type="button" className="header-icon-button profile-button" onClick={() => setActiveView(activeView === "profile" ? "home" : "profile")} aria-label="Your profile" title="Your profile">A</button>
+            <button type="button" className={`header-icon-button notification-button${activeView === "notifications" ? " active" : ""}`} onClick={() => setActiveView(activeView === "notifications" ? "home" : "notifications")} aria-label={`Notifications, ${unreadNotifications} unread`} title="Notifications"><svg viewBox="0 0 24 24" aria-hidden="true"><path d="M18 9a6 6 0 0 0-12 0c0 7-3 7-3 9h18c0-2-3-2-3-9" /><path d="M10 21h4" /></svg>{unreadNotifications > 0 && <span className="action-count">{unreadNotifications}</span>}</button>
+            <button type="button" className="header-icon-button profile-button" onClick={() => setActiveView(activeView === "profile" ? "home" : "profile")} aria-label="Your profile" title="Your profile">{user?.name?.trim().charAt(0).toUpperCase() || "A"}</button>
             <button className="cart-button" type="button" aria-label={`Shopping bag, ${cartCount} items`} onClick={() => { setCartOpen(true); setCheckoutError(""); }}>
               <Icon name="bag" /><span className="cart-label">Bag</span><span className="cart-count">{cartCount}</span>
             </button>
           </>}
-          <label className="role-picker"><span>View</span><select aria-label="Switch demo role" value={role} onChange={(event) => { setRole(event.target.value); setActiveView("home"); }}><option value="customer">Customer</option><option value="seller">Seller</option><option value="admin">Admin</option></select></label>
+          {user && <div className="account-session"><span>{user.role}</span><button type="button" onClick={handleLogout}>Sign out</button></div>}
         </div>
       </header>
 
-      {role !== "customer" ? <Dashboard role={role} inventory={inventory} setInventory={setInventory} onBack={() => { setRole("customer"); setActiveView("home"); }} /> : activeView !== "home" ? <CustomerHub view={activeView} books={inventory} wishlist={wishlist} orders={orders} onBack={() => setActiveView("home")} onWishlist={toggleWishlist} onDetails={setDetailBook} addToCart={addToCart} cart={cart} /> : <main>
+      {authError && <p className="account-error" role="alert">{authError}</p>}
+      {accountDataError && <p className="account-error" role="alert">{accountDataError}</p>}
+      {role !== "customer" && activeView !== "shop" ? <Dashboard role={role} user={user} inventory={inventory} onSaveBook={saveCatalogBook} onDeleteBook={deleteCatalogBook} onBack={() => setActiveView("shop")} /> : activeView !== "home" && activeView !== "shop" ? <CustomerHub view={activeView} books={inventory} wishlist={wishlist} orders={orders} notifications={notifications} onBack={() => setActiveView("home")} onWishlist={toggleWishlist} onDetails={setDetailBook} addToCart={addToCart} cart={cart} user={user} onAccountUpdate={setUser} onMarkNotificationRead={markNotificationRead} onMarkAllNotificationsRead={markAllNotificationsRead} /> : <main>
         <section className="hero page-width" aria-labelledby="hero-title">
           <div className="hero-copy">
             <p className="eyebrow"><Icon name="sparkle" size={18} /> The slow reading edit</p>
@@ -751,7 +1303,7 @@ export default function App() {
         </section>
 
         <section className="home-categories page-width" aria-label="Shop by category">
-          {[["Fiction", "For the love of a good story", "✧"], ["Fantasy", "A little bit of magic", "✳"], ["Nonfiction", "True stories, new ideas", "⌑"]].map(([name, copy, symbol]) => <button key={name} type="button" onClick={() => { setCategory(name); scrollToBooks(); }}><span className="category-symbol">{symbol}</span><span><strong>{name}</strong><small>{copy}</small></span><b>→</b></button>)}
+          {availableCategories.slice(1).map((name, index) => <button key={name} type="button" onClick={() => { setCategory(name); scrollToBooks(); }}><span className="category-symbol">{["✧", "✳", "⌑"][index % 3]}</span><span><strong>{name}</strong><small>Explore books in this category</small></span><b>→</b></button>)}
         </section>
 
         <section className="shelf-section page-width" id="bestsellers">
@@ -770,7 +1322,7 @@ export default function App() {
 
           <div className="collection-tools" id="categories">
             <div className="category-list" role="group" aria-label="Filter by category">
-              {categories.map((item) => (
+              {availableCategories.map((item) => (
                 <button
                   type="button"
                   className={`category-chip${category === item ? " active" : ""}`}
@@ -782,10 +1334,18 @@ export default function App() {
                 </button>
               ))}
             </div>
-            <div className="filter-controls"><label>Under <select value={priceLimit} onChange={(event) => setPriceLimit(Number(event.target.value))} aria-label="Maximum book price"><option value="60">$60</option><option value="20">$20</option><option value="18">$18</option><option value="16">$16</option></select></label><label>Sort <select value={sortOrder} onChange={(event) => setSortOrder(event.target.value)} aria-label="Sort books"><option value="featured">Featured</option><option value="price-low">Price: low to high</option><option value="price-high">Price: high to low</option><option value="rating">Top rated</option></select></label><span className="results-count">{visibleBooks.length} thoughtful picks</span></div>
+            <div className="filter-controls"><label>Under <select value={priceLimit} onChange={(event) => setPriceLimit(Number(event.target.value))} aria-label="Maximum book price"><option value="5610">₹5,610</option><option value="1870">₹1,870</option><option value="1683">₹1,683</option><option value="1496">₹1,496</option></select></label><label>Sort <select value={sortOrder} onChange={(event) => setSortOrder(event.target.value)} aria-label="Sort books"><option value="featured">Featured</option><option value="price-low">Price: low to high</option><option value="price-high">Price: high to low</option><option value="rating">Top rated</option></select></label><span className="results-count">{visibleBooks.length} thoughtful picks</span></div>
           </div>
 
-          {visibleBooks.length > 0 ? (
+          {catalogStatus === "loading" ? (
+            <div className="empty-state" role="status"><h3>Loading the book collection…</h3></div>
+          ) : catalogStatus === "error" ? (
+            <div className="empty-state" role="alert">
+              <h3>We couldn’t load the book collection.</h3>
+              <p>{catalogError || "Check that the backend and database are running, then try again."}</p>
+              <button type="button" className="text-link" onClick={() => setCatalogAttempt((attempt) => attempt + 1)}>Try again</button>
+            </div>
+          ) : visibleBooks.length > 0 ? (
             <div className="book-grid">
               {visibleBooks.map((book) => (
                 <BookCard
@@ -831,8 +1391,8 @@ export default function App() {
             <img className="brand-mark" src={booknestMark} alt="" />
             <span>BookNest</span>
           </a>
-          <p>For the love of a good story.<br /><small>Curated with care. Delivered with love.</small></p>
-          <div className="footer-links"><button type="button" onClick={() => { setRole("customer"); setActiveView("profile"); }}>My account</button><button type="button" onClick={() => { setRole("customer"); setActiveView("orders"); }}>Orders & returns</button><button type="button" onClick={() => { setRole("customer"); setActiveView("notifications"); }}>Help & updates</button></div>
+          <p>For the love of a good story.<br /><small>Curated with care. Delivered with love.</small><br /><small>Cover images via <a href="https://openlibrary.org/" target="_blank" rel="noreferrer">Open Library</a>.</small></p>
+          {role === "customer" && <div className="footer-links"><button type="button" onClick={() => setActiveView("profile")}>My account</button><button type="button" onClick={() => setActiveView("orders")}>Orders & returns</button><button type="button" onClick={() => setActiveView("notifications")}>Help & updates</button><button type="button" onClick={() => setActiveView("profile")}>Become a seller</button></div>}
           <span>© 2026 BookNest Booksellers</span>
         </div>
       </footer>
@@ -845,6 +1405,7 @@ export default function App() {
           onClose={() => setCartOpen(false)}
           onQuantityChange={changeQuantity}
           onSubmit={handleCheckout}
+          customer={user}
           busy={checkoutBusy}
           error={checkoutError}
         />
@@ -852,7 +1413,7 @@ export default function App() {
       {orderConfirmation && (
         <OrderConfirmation order={orderConfirmation} onClose={() => setOrderConfirmation(null)} />
       )}
-      <BookDetails book={detailBook} rating={reviewRating} setRating={setReviewRating} onClose={() => setDetailBook(null)} onAdd={addToCart} wishlisted={detailBook ? wishlist.includes(detailBook.id) : false} onWishlist={toggleWishlist} />
+      <BookDetails book={detailBook} user={user} onClose={() => setDetailBook(null)} onAdd={addToCart} wishlisted={detailBook ? wishlist.includes(detailBook.id) : false} onWishlist={toggleWishlist} />
     </>
   );
 }

@@ -1,0 +1,41 @@
+import { Router } from "express";
+import mongoose from "mongoose";
+import AppError from "../utils/AppError.js";
+import Book from "../models/Book.js";
+import User from "../models/User.js";
+import { requireAuth } from "../middleware/auth.js";
+
+const router = Router();
+router.use(requireAuth);
+
+router.get("/", async (req, res, next) => {
+  try {
+    const user = await User.findById(req.user.id).select("wishlist").lean();
+    if (!user) return next(new AppError("Account not found.", 404));
+    res.status(200).json({ success: true, data: { bookIds: (user.wishlist || []).map(String) } });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.put("/:bookId", async (req, res, next) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.bookId) || typeof req.body?.saved !== "boolean") {
+      return next(new AppError("A valid book and saved state are required.", 400));
+    }
+    if (req.body.saved && !(await Book.exists({ _id: req.params.bookId }))) {
+      return next(new AppError("Book not found.", 404));
+    }
+
+    const update = req.body.saved
+      ? { $addToSet: { wishlist: req.params.bookId } }
+      : { $pull: { wishlist: req.params.bookId } };
+    const user = await User.findByIdAndUpdate(req.user.id, update, { new: true }).select("wishlist").lean();
+    if (!user) return next(new AppError("Account not found.", 404));
+    res.status(200).json({ success: true, data: { bookIds: (user.wishlist || []).map(String) } });
+  } catch (error) {
+    next(error);
+  }
+});
+
+export default router;
