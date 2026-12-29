@@ -27,9 +27,16 @@ const orderSchema = new mongoose.Schema(
     discount: { type: Number, required: true, min: 0, default: 0 },
     total: { type: Number, required: true, min: 0 },
     couponCode: { type: String, trim: true, uppercase: true },
-    paymentMethod: { type: String, required: true, enum: ["cod"], default: "cod" },
-    paymentStatus: { type: String, required: true, enum: ["pending", "paid"], default: "pending" },
-    status: { type: String, required: true, enum: ["processing", "shipped", "delivered", "cancelled"], default: "processing" },
+    paymentMethod: { type: String, required: true, enum: ["cod", "razorpay", "stripe"], default: "cod" },
+    paymentStatus: { type: String, required: true, enum: ["pending", "paid", "failed", "refunded"], default: "pending" },
+    razorpayOrderId: { type: String, trim: true, default: "" },
+    paymentId: { type: String, trim: true, default: "" },
+    status: {
+      type: String,
+      required: true,
+      enum: ["pending", "confirmed", "processing", "packed", "shipped", "delivered", "cancelled"],
+      default: "processing",
+    },
   },
   { timestamps: true }
 );

@@ -1,44 +1,18 @@
-import { randomBytes } from "node:crypto";
 import { Router } from "express";
 import mongoose from "mongoose";
 import AppError from "../utils/AppError.js";
-import Book from "../models/Book.js";
-import Coupon from "../models/Coupon.js";
 import Notification from "../models/Notification.js";
 import Order from "../models/Order.js";
 import { requireAuth, requireRole } from "../middleware/auth.js";
+import {
+  createOrderWithInventory,
+  orderResponse,
+  restoreInventory,
+} from "../utils/checkoutHelper.js";
 
 const router = Router();
-const freeShippingThreshold = 4675;
-
-function orderResponse(order) {
-  return {
-    id: order._id.toString(),
-    orderNumber: order.orderNumber,
-    customerName: order.customerName,
-    customerEmail: order.customerEmail,
-    phone: order.phone,
-    address: order.address,
-    items: order.items.map((item) => ({
-      bookId: item.bookId.toString(),
-      sellerId: item.sellerId?.toString() || null,
-      title: item.title,
-      author: item.author,
-      isbn: item.isbn,
-      price: item.price,
-      quantity: item.quantity,
-    })),
-    subtotal: order.subtotal,
-    shipping: order.shipping,
-    discount: order.discount,
-    total: order.total,
-    couponCode: order.couponCode || "",
-    paymentMethod: order.paymentMethod,
-    paymentStatus: order.paymentStatus,
-    status: order.status,
-    createdAt: order.createdAt,
-  };
-}
+const VALID_STATUSES = ["pending", "confirmed", "processing", "packed", "shipped", "delivered", "cancelled"];
+const CANCELLABLE_STATUSES = ["pending", "confirmed", "processing"];
 
 router.get("/mine", requireAuth, async (req, res, next) => {
   try {
@@ -78,145 +52,100 @@ router.get("/mine", requireAuth, async (req, res, next) => {
   }
 });
 
-router.post("/cod", requireAuth, async (req, res, next) => {
-  const decremented = [];
+router.get("/:id", requireAuth, async (req, res, next) => {
   try {
-    const { customer, items, couponCode = "" } = req.body || {};
-    if (
-      !customer ||
-      typeof customer.name !== "string" ||
-      !customer.name.trim() ||
-      typeof customer.email !== "string" ||
-      !/^[^\s@]+@[^\s@]+\.[^\s@]+$/.test(customer.email.trim()) ||
-      typeof customer.phone !== "string" ||
-      customer.phone.trim().length < 7 ||
-      customer.phone.trim().length > 20 ||
-      typeof customer.address !== "string" ||
-      !customer.address.trim() ||
-      customer.address.trim().length > 250 ||
-      !Array.isArray(items) ||
-      items.length < 1 ||
-      items.length > 50
-    ) {
-      return next(new AppError("Enter delivery details and at least one book.", 400));
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return next(new AppError("Invalid order ID.", 400));
     }
 
-    const quantities = new Map();
-    for (const item of items) {
-      if (!item || typeof item.id !== "string" || !mongoose.isValidObjectId(item.id) || !Number.isInteger(item.quantity) || item.quantity < 1) {
-        return next(new AppError("Order items must include a valid book and quantity.", 400));
-      }
-      const bookId = item.id.toLowerCase();
-      const nextQuantity = (quantities.get(bookId) || 0) + item.quantity;
-      if (nextQuantity > 10) return next(new AppError("A maximum of 10 copies of a book can be ordered.", 400));
-      quantities.set(bookId, nextQuantity);
+    const order = await Order.findById(req.params.id).lean();
+    if (!order) {
+      return next(new AppError("Order not found.", 404));
     }
 
-    const books = await Book.find({ _id: { $in: [...quantities.keys()] } }).lean();
-    const booksById = new Map(books.map((book) => [book._id.toString(), book]));
-    if (booksById.size !== quantities.size) return next(new AppError("One or more books are no longer available.", 409));
+    const isOwner = order.customer.toString() === req.user.id;
+    const isSeller =
+      req.user.role === "seller" &&
+      order.items.some((item) => item.sellerId?.toString() === req.user.id);
+    const isAdmin = req.user.role === "admin";
 
-    const orderItems = [...quantities.entries()].map(([id, quantity]) => {
-      const book = booksById.get(id);
-      if (book.stock < quantity) throw new AppError(`${book.title} does not have enough stock.`, 409);
-      return {
-        bookId: book._id,
-        sellerId: book.seller || null,
-        title: book.title,
-        author: book.author,
-        isbn: book.isbn,
-        price: book.price,
-        quantity,
-      };
-    });
-    const subtotal = orderItems.reduce((sum, item) => sum + item.price * item.quantity, 0);
-    const shipping = subtotal >= freeShippingThreshold ? 0 : 466.57;
-    const normalizedCouponCode = typeof couponCode === "string" ? couponCode.trim().toUpperCase() : "";
-    let coupon = null;
-    if (normalizedCouponCode) {
-      coupon = await Coupon.findOne({ code: normalizedCouponCode, active: true });
-      if (!coupon) return next(new AppError("The coupon is no longer active.", 409));
-    }
-    const discount = coupon ? Math.round(subtotal * coupon.percent) / 100 : 0;
-    const total = Math.max(0, subtotal + shipping - discount);
-
-    for (const item of orderItems) {
-      const updated = await Book.findOneAndUpdate(
-        { _id: item.bookId, stock: { $gte: item.quantity } },
-        { $inc: { stock: -item.quantity } },
-        { new: true }
-      ).select("_id");
-      if (!updated) throw new AppError(`${item.title} no longer has enough stock.`, 409);
-      decremented.push(item);
+    if (!isOwner && !isSeller && !isAdmin) {
+      return next(new AppError("You do not have permission to view this order.", 403));
     }
 
-    const order = await Order.create({
-      orderNumber: `BN-${Date.now()}-${randomBytes(3).toString("hex").toUpperCase()}`,
-      customer: req.user.id,
-      customerName: customer.name.trim(),
-      customerEmail: customer.email.trim().toLowerCase(),
-      phone: customer.phone.trim(),
-      address: customer.address.trim(),
-      items: orderItems,
-      subtotal,
-      shipping,
-      discount,
-      total,
-      couponCode: coupon?.code,
+    res.status(200).json({ success: true, data: { order: orderResponse(order) } });
+  } catch (error) {
+    next(error);
+  }
+});
+
+router.post("/cod", requireAuth, async (req, res, next) => {
+  try {
+    const { customer, items, couponCode = "", clearCart = false } = req.body || {};
+    const result = await createOrderWithInventory({
+      userId: req.user.id,
+      customer,
+      items,
+      couponCode,
       paymentMethod: "cod",
+      paymentStatus: "pending",
+      status: "processing",
+      clearCart: clearCart === true,
     });
-    let notificationWarning = "";
-    if (coupon) {
-      try {
-        await Coupon.updateOne({ _id: coupon._id }, { $inc: { usageCount: 1 } });
-      } catch (couponError) {
-        notificationWarning = "Order saved, but coupon usage could not be updated.";
-        console.error(`Coupon usage update failed for ${order.orderNumber}: ${couponError.message}`);
-      }
-    }
-    let notification = null;
-    try {
-      notification = await Notification.create({
-        user: req.user.id,
-        type: "order",
-        title: "Order placed",
-        message: `Order ${order.orderNumber} is confirmed and being prepared.`,
-        relatedId: order._id,
-      });
-    } catch (notificationError) {
-      notificationWarning = notificationWarning
-        ? `${notificationWarning} Its notification could not be created.`
-        : "Order saved, but its notification could not be created.";
-      console.error(`Notification creation failed for ${order.orderNumber}: ${notificationError.message}`);
-    }
 
     res.status(201).json({
       success: true,
-      data: {
-        order: orderResponse(order),
-        notification: notification
-          ? {
-              id: notification._id.toString(),
-              type: notification.type,
-              title: notification.title,
-              message: notification.message,
-              readAt: notification.readAt,
-              createdAt: notification.createdAt,
-            }
-          : null,
-        notificationWarning,
-      },
+      data: result,
     });
   } catch (error) {
-    for (const item of decremented) {
-      try {
-        await Book.updateOne({ _id: item.bookId }, { $inc: { stock: item.quantity } });
-      } catch (rollbackError) {
-        console.error(`Stock rollback failed for ${item.title}: ${rollbackError.message}`);
-      }
+    next(error);
+  }
+});
+
+router.post("/:id/cancel", requireAuth, async (req, res, next) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return next(new AppError("Invalid order ID.", 400));
     }
-    if (error instanceof AppError) return next(error);
-    if (error.code === 11000) return next(new AppError("Could not create a unique order number. Please retry.", 503));
+
+    const order = await Order.findById(req.params.id);
+    if (!order) {
+      return next(new AppError("Order not found.", 404));
+    }
+
+    if (order.customer.toString() !== req.user.id && req.user.role !== "admin") {
+      return next(new AppError("You do not have permission to cancel this order.", 403));
+    }
+
+    if (order.status === "cancelled") {
+      return next(new AppError("Order is already cancelled.", 409));
+    }
+
+    if (!CANCELLABLE_STATUSES.includes(order.status)) {
+      return next(new AppError(`Order cannot be cancelled once it is ${order.status}.`, 409));
+    }
+
+    order.status = "cancelled";
+    if (order.paymentStatus === "paid") {
+      order.paymentStatus = "refunded";
+    }
+    await order.save();
+    await restoreInventory(order.items);
+
+    try {
+      await Notification.create({
+        user: order.customer,
+        type: "order",
+        title: "Order cancelled",
+        message: `Order ${order.orderNumber} has been cancelled and stock has been restored.`,
+        relatedId: order._id,
+      });
+    } catch (notificationError) {
+      console.error(`Notification creation failed for ${order.orderNumber}: ${notificationError.message}`);
+    }
+
+    res.status(200).json({ success: true, data: { order: orderResponse(order) } });
+  } catch (error) {
     next(error);
   }
 });
@@ -232,30 +161,38 @@ router.get("/", requireAuth, requireRole("admin"), async (_req, res, next) => {
 
 router.patch("/:id/status", requireAuth, requireRole("admin"), async (req, res, next) => {
   try {
-    const statuses = ["processing", "shipped", "delivered", "cancelled"];
-    if (!mongoose.isValidObjectId(req.params.id) || !statuses.includes(req.body?.status)) {
+    if (!mongoose.isValidObjectId(req.params.id) || !VALID_STATUSES.includes(req.body?.status)) {
       return next(new AppError("Choose a valid order status.", 400));
     }
-    const order = await Order.findByIdAndUpdate(
-      req.params.id,
-      { $set: { status: req.body.status } },
-      { new: true, runValidators: true }
-    );
-    if (!order) return next(new AppError("Order not found.", 404));
+
+    const existing = await Order.findById(req.params.id);
+    if (!existing) return next(new AppError("Order not found.", 404));
+
+    const previousStatus = existing.status;
+    existing.status = req.body.status;
+    if (req.body.status === "cancelled" && existing.paymentStatus === "paid") {
+      existing.paymentStatus = "refunded";
+    }
+    await existing.save();
+
+    if (previousStatus !== "cancelled" && existing.status === "cancelled") {
+      await restoreInventory(existing.items);
+    }
+
     let notificationWarning = "";
     try {
       await Notification.create({
-        user: order.customer,
+        user: existing.customer,
         type: "order",
         title: "Order update",
-        message: `Order ${order.orderNumber} is now ${order.status}.`,
-        relatedId: order._id,
+        message: `Order ${existing.orderNumber} is now ${existing.status}.`,
+        relatedId: existing._id,
       });
     } catch (notificationError) {
       notificationWarning = "Order updated, but its notification could not be created.";
-      console.error(`Notification creation failed for ${order.orderNumber}: ${notificationError.message}`);
+      console.error(`Notification creation failed for ${existing.orderNumber}: ${notificationError.message}`);
     }
-    res.status(200).json({ success: true, data: { order: orderResponse(order), notificationWarning } });
+    res.status(200).json({ success: true, data: { order: orderResponse(existing), notificationWarning } });
   } catch (error) {
     next(error);
   }

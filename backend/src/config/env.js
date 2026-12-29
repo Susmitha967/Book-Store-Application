@@ -12,6 +12,9 @@ const env = {
   clientUrl: process.env.CLIENT_URL || "http://localhost:5173",
   jwtSecret: process.env.JWT_SECRET?.trim() || (nodeEnv === "development" ? randomBytes(32).toString("hex") : ""),
   authCookieName: "booknest_session",
+  razorpayKeyId: process.env.RAZORPAY_KEY_ID?.trim() || "",
+  razorpayKeySecret: process.env.RAZORPAY_KEY_SECRET?.trim() || "",
+  razorpayWebhookSecret: process.env.RAZORPAY_WEBHOOK_SECRET?.trim() || "",
 };
 
 export default env;
