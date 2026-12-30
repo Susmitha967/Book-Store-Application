@@ -16,6 +16,21 @@ export const FREE_SHIPPING_THRESHOLD = 4675;
 export const STANDARD_SHIPPING_FEE = 466.57;
 export const ESTIMATED_DELIVERY_DAYS = "3–5 business days";
 export const RETURN_WINDOW_DAYS = 7;
+export const DEFAULT_CARRIER = "BookNest Express";
+export const CARRIERS = ["BookNest Express", "BlueDart", "Delhivery", "DTDC", "India Post", "Amazon Shipping"];
+export const STATUS_LABELS = {
+  pending: "Order pending confirmation",
+  confirmed: "Order confirmed",
+  processing: "Preparing your books",
+  packed: "Packed and ready to dispatch",
+  shipped: "Shipped — in transit",
+  delivered: "Delivered",
+  cancelled: "Order cancelled",
+  returned: "Returned & refunded",
+  return_requested: "Return requested",
+  return_approved: "Return approved",
+  return_rejected: "Return request rejected",
+};
 export const RETURN_REASONS = [
   "Damaged book or packaging",
   "Wrong item received",
@@ -23,6 +38,45 @@ export const RETURN_REASONS = [
   "Not as described",
   "Changed my mind",
 ];
+
+export function generateTrackingNumber() {
+  return `TRK-${randomBytes(4).toString("hex").toUpperCase()}`;
+}
+
+export function addBusinessDays(startDate, days = 5) {
+  const result = new Date(startDate);
+  let added = 0;
+  while (added < days) {
+    result.setDate(result.getDate() + 1);
+    const day = result.getDay();
+    if (day !== 0 && day !== 6) {
+      added += 1;
+    }
+  }
+  return result;
+}
+
+export function buildFallbackTrackingEvents(order) {
+  const events = [
+    {
+      status: "processing",
+      label: "Order placed",
+      location: "BookNest Fulfillment Center",
+      note: "We received your order.",
+      timestamp: order.createdAt || new Date(),
+    },
+  ];
+  if (order.status && order.status !== "processing") {
+    events.push({
+      status: order.status,
+      label: STATUS_LABELS[order.status] || order.status,
+      location: "",
+      note: "",
+      timestamp: order.deliveredAt || order.updatedAt || order.createdAt || new Date(),
+    });
+  }
+  return events;
+}
 
 /** Compute the return deadline date for delivered orders within the return window. */
 export function getReturnDeadline(order) {
@@ -193,9 +247,30 @@ export async function restoreInventory(orderItems) {
 
 /** Format an Order document into the public API response shape. */
 export function orderResponse(order) {
+  const events =
+    Array.isArray(order.trackingEvents) && order.trackingEvents.length > 0
+      ? order.trackingEvents
+          .map((event) => ({
+            status: event.status,
+            label: event.label,
+            location: event.location || "",
+            note: event.note || "",
+            timestamp: event.timestamp,
+          }))
+          .sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp))
+      : buildFallbackTrackingEvents(order).sort((a, b) => new Date(b.timestamp) - new Date(a.timestamp));
+
+  const estimatedDeliveryDate =
+    order.estimatedDeliveryDate ||
+    (order.createdAt ? addBusinessDays(order.createdAt, 5) : null);
+
   return {
     id: order._id.toString(),
     orderNumber: order.orderNumber,
+    trackingNumber: order.trackingNumber || "",
+    carrier: order.carrier || DEFAULT_CARRIER,
+    estimatedDeliveryDate: estimatedDeliveryDate ? new Date(estimatedDeliveryDate).toISOString() : null,
+    trackingEvents: events,
     customerName: order.customerName,
     customerEmail: order.customerEmail,
     phone: order.phone,
@@ -254,8 +329,24 @@ export async function createOrderWithInventory({
   const decremented = await decrementInventory(summary.orderItems);
 
   try {
+    const now = new Date();
+    const orderNumber = `BN-${Date.now()}-${randomBytes(3).toString("hex").toUpperCase()}`;
+    const trackingNumber = generateTrackingNumber();
+    const estimatedDeliveryDate = addBusinessDays(now, 5);
+    const initialEvent = {
+      status,
+      label: paymentStatus === "paid" ? "Order confirmed & payment received" : "Order placed (Cash on Delivery)",
+      location: "BookNest Fulfillment Center",
+      note: `Estimated delivery in ${ESTIMATED_DELIVERY_DAYS}.`,
+      timestamp: now,
+    };
+
     const order = await Order.create({
-      orderNumber: `BN-${Date.now()}-${randomBytes(3).toString("hex").toUpperCase()}`,
+      orderNumber,
+      trackingNumber,
+      carrier: DEFAULT_CARRIER,
+      estimatedDeliveryDate,
+      trackingEvents: [initialEvent],
       customer: userId,
       customerName: customer.name.trim(),
       customerEmail: customer.email.trim().toLowerCase(),

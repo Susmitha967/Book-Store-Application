@@ -8,9 +8,12 @@ import PDFDocument from "pdfkit";
 import AppError from "../utils/AppError.js";
 import Notification from "../models/Notification.js";
 import Order from "../models/Order.js";
-import { requireAuth, requireRole } from "../middleware/auth.js";
+import { optionalAuth, requireAuth, requireRole } from "../middleware/auth.js";
 import {
+  buildFallbackTrackingEvents,
+  CARRIERS,
   createOrderWithInventory,
+  DEFAULT_CARRIER,
   ESTIMATED_DELIVERY_DAYS,
   FREE_SHIPPING_THRESHOLD,
   isReturnEligible,
@@ -19,12 +22,26 @@ import {
   RETURN_REASONS,
   RETURN_WINDOW_DAYS,
   STANDARD_SHIPPING_FEE,
+  STATUS_LABELS,
 } from "../utils/checkoutHelper.js";
 import { sendOrderNotificationEmail } from "../utils/mailer.js";
 
 const router = Router();
 const VALID_STATUSES = ["pending", "confirmed", "processing", "packed", "shipped", "delivered", "cancelled", "returned"];
 const CANCELLABLE_STATUSES = ["pending", "confirmed", "processing"];
+
+function appendOrderEvent(order, { status, label, location = "", note = "" }) {
+  if (!Array.isArray(order.trackingEvents)) {
+    order.trackingEvents = buildFallbackTrackingEvents(order);
+  }
+  order.trackingEvents.push({
+    status: String(status || order.status).trim().slice(0, 40),
+    label: String(label || STATUS_LABELS[status] || status).trim().slice(0, 120),
+    location: String(location || "").trim().slice(0, 120),
+    note: String(note || "").trim().slice(0, 300),
+    timestamp: new Date(),
+  });
+}
 
 // Expose public delivery thresholds and return window policy for the storefront
 router.get("/policy", (_req, res) => {
@@ -36,8 +53,66 @@ router.get("/policy", (_req, res) => {
       estimatedDeliveryDays: ESTIMATED_DELIVERY_DAYS,
       returnWindowDays: RETURN_WINDOW_DAYS,
       returnReasons: RETURN_REASONS,
+      carriers: CARRIERS,
     },
   });
+});
+
+// Public or authenticated tracking lookup by order number or tracking ID
+router.get("/track/:reference", optionalAuth, async (req, res, next) => {
+  try {
+    const rawRef = typeof req.params.reference === "string" ? req.params.reference.trim().toUpperCase() : "";
+    if (!rawRef || rawRef.length < 4 || rawRef.length > 64) {
+      return next(new AppError("Enter a valid order number (BN-...) or tracking ID (TRK-...).", 400));
+    }
+
+    const order = await Order.findOne({
+      $or: [{ orderNumber: rawRef }, { trackingNumber: rawRef }],
+    }).lean();
+
+    if (!order) {
+      return next(new AppError("No order found with that order number or tracking ID.", 404));
+    }
+
+    const isAuthorizedFull =
+      Boolean(req.user) &&
+      (req.user.role === "admin" || order.customer.toString() === req.user.id);
+
+    const formatted = orderResponse(order);
+
+    if (isAuthorizedFull) {
+      return res.status(200).json({
+        success: true,
+        data: {
+          tracking: formatted,
+          fullAccess: true,
+        },
+      });
+    }
+
+    // Privacy-safe public tracking summary (no PII)
+    return res.status(200).json({
+      success: true,
+      data: {
+        tracking: {
+          orderNumber: formatted.orderNumber,
+          trackingNumber: formatted.trackingNumber,
+          carrier: formatted.carrier,
+          status: formatted.status,
+          estimatedDeliveryDate: formatted.estimatedDeliveryDate,
+          deliveredAt: formatted.deliveredAt,
+          createdAt: formatted.createdAt,
+          itemCount: formatted.items.reduce((sum, item) => sum + item.quantity, 0),
+          returnEligible: formatted.returnEligible,
+          returnRequest: { status: formatted.returnRequest.status },
+          trackingEvents: formatted.trackingEvents,
+        },
+        fullAccess: false,
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
 });
 
 // List orders for the signed-in customer or matching line-items for a seller
@@ -144,6 +219,9 @@ router.get("/:id/invoice", requireAuth, async (req, res, next) => {
       doc.text(`Payment Reference: ${order.paymentId}`);
     }
     doc.text(`Order Status: ${order.status}`);
+    if (order.trackingNumber) {
+      doc.text(`Tracking Number: ${order.trackingNumber} (${order.carrier || DEFAULT_CARRIER})`);
+    }
 
     doc.moveDown(1);
     doc.fillColor("#000000").fontSize(12).text("Billing & Shipping Details");
@@ -241,6 +319,11 @@ router.post("/:id/cancel", requireAuth, async (req, res, next) => {
     if (order.paymentStatus === "paid") {
       order.paymentStatus = "refunded";
     }
+    appendOrderEvent(order, {
+      status: "cancelled",
+      label: STATUS_LABELS.cancelled,
+      note: req.user.role === "admin" ? "Cancelled by store administrator." : "Cancelled by customer.",
+    });
     await order.save();
     await restoreInventory(order.items);
 
@@ -306,6 +389,11 @@ router.post("/:id/return", requireAuth, async (req, res, next) => {
       resolvedAt: null,
       resolutionNote: "",
     };
+    appendOrderEvent(order, {
+      status: "return_requested",
+      label: STATUS_LABELS.return_requested,
+      note: reason,
+    });
     await order.save();
 
     Notification.create({
@@ -358,11 +446,21 @@ router.patch("/:id/return", requireAuth, requireRole("admin"), async (req, res, 
       order.returnRequest.status = "approved";
       order.returnRequest.resolvedAt = now;
       order.returnRequest.resolutionNote = resolutionNote;
+      appendOrderEvent(order, {
+        status: "return_approved",
+        label: STATUS_LABELS.return_approved,
+        note: resolutionNote || "Return approved — pickup details will follow.",
+      });
       message = `Your return request for order ${order.orderNumber} was approved. Pickup details will follow.`;
     } else if (action === "reject") {
       order.returnRequest.status = "rejected";
       order.returnRequest.resolvedAt = now;
       order.returnRequest.resolutionNote = resolutionNote;
+      appendOrderEvent(order, {
+        status: "return_rejected",
+        label: STATUS_LABELS.return_rejected,
+        note: resolutionNote,
+      });
       message = `Your return request for order ${order.orderNumber} was not approved.${resolutionNote ? ` Note: ${resolutionNote}` : ""}`;
     } else if (action === "complete") {
       order.returnRequest.status = "completed";
@@ -373,6 +471,11 @@ router.patch("/:id/return", requireAuth, requireRole("admin"), async (req, res, 
       if (order.paymentStatus === "paid") {
         order.paymentStatus = "refunded";
       }
+      appendOrderEvent(order, {
+        status: "returned",
+        label: STATUS_LABELS.returned,
+        note: resolutionNote || (order.paymentStatus === "refunded" ? "Item received and refunded." : "Item received back."),
+      });
       await order.save();
       if (!wasReturned) {
         await restoreInventory(order.items);
@@ -428,6 +531,84 @@ router.get("/", requireAuth, requireRole("admin"), async (_req, res, next) => {
   }
 });
 
+// Add a delivery tracking checkpoint and optionally update carrier, tracking number, ETA, or status
+router.post("/:id/tracking", requireAuth, requireRole("admin"), async (req, res, next) => {
+  try {
+    if (!mongoose.isValidObjectId(req.params.id)) {
+      return next(new AppError("Invalid order ID.", 400));
+    }
+
+    const order = await Order.findById(req.params.id);
+    if (!order) return next(new AppError("Order not found.", 404));
+
+    const {
+      carrier,
+      trackingNumber,
+      estimatedDeliveryDate,
+      label,
+      location = "",
+      note = "",
+      status,
+    } = req.body || {};
+
+    if (typeof carrier === "string" && carrier.trim()) {
+      order.carrier = carrier.trim().slice(0, 80);
+    }
+    if (typeof trackingNumber === "string" && trackingNumber.trim()) {
+      order.trackingNumber = trackingNumber.trim().toUpperCase().slice(0, 64);
+    }
+    if (estimatedDeliveryDate) {
+      const parsedDate = new Date(estimatedDeliveryDate);
+      if (Number.isNaN(parsedDate.getTime())) {
+        return next(new AppError("Estimated delivery date is invalid.", 400));
+      }
+      order.estimatedDeliveryDate = parsedDate;
+    }
+
+    const nextStatus = status && VALID_STATUSES.includes(status) ? status : order.status;
+    if (status && VALID_STATUSES.includes(status)) {
+      order.status = status;
+      if (status === "delivered" && !order.deliveredAt) {
+        order.deliveredAt = new Date();
+      }
+    }
+
+    const eventLabel = typeof label === "string" && label.trim()
+      ? label.trim()
+      : STATUS_LABELS[nextStatus] || "Delivery update";
+
+    appendOrderEvent(order, {
+      status: nextStatus,
+      label: eventLabel,
+      location,
+      note,
+    });
+
+    await order.save();
+
+    Notification.create({
+      user: order.customer,
+      type: "order",
+      title: "Delivery update",
+      message: `${order.orderNumber}: ${eventLabel}${location ? ` (${location})` : ""}.`,
+      relatedId: order._id,
+    }).catch(() => {});
+
+    sendOrderNotificationEmail({
+      to: order.customerEmail,
+      subject: `BookNest Tracking Update — ${order.orderNumber}`,
+      text: `Hi ${order.customerName}, ${eventLabel}${location ? ` at ${location}` : ""}${note ? `. ${note}` : ""}. Tracking ID: ${order.trackingNumber || order.orderNumber}.`,
+    }).catch(() => {});
+
+    res.status(200).json({ success: true, data: { order: orderResponse(order) } });
+  } catch (error) {
+    if (error.code === 11000) {
+      return next(new AppError("That tracking number is already assigned to another order.", 409));
+    }
+    next(error);
+  }
+});
+
 // Update order fulfillment status, record deliveredAt, restore stock on cancel/return, and notify
 router.patch("/:id/status", requireAuth, requireRole("admin"), async (req, res, next) => {
   try {
@@ -440,12 +621,36 @@ router.patch("/:id/status", requireAuth, requireRole("admin"), async (req, res, 
 
     const previousStatus = existing.status;
     existing.status = req.body.status;
+    if (typeof req.body.carrier === "string" && req.body.carrier.trim()) {
+      existing.carrier = req.body.carrier.trim().slice(0, 80);
+    }
+    if (typeof req.body.trackingNumber === "string" && req.body.trackingNumber.trim()) {
+      existing.trackingNumber = req.body.trackingNumber.trim().toUpperCase().slice(0, 64);
+    }
+    if (req.body.estimatedDeliveryDate) {
+      const parsedDate = new Date(req.body.estimatedDeliveryDate);
+      if (!Number.isNaN(parsedDate.getTime())) {
+        existing.estimatedDeliveryDate = parsedDate;
+      }
+    }
     if (req.body.status === "delivered" && !existing.deliveredAt) {
       existing.deliveredAt = new Date();
     }
     if ((req.body.status === "cancelled" || req.body.status === "returned") && existing.paymentStatus === "paid") {
       existing.paymentStatus = "refunded";
     }
+
+    const location = typeof req.body.location === "string" ? req.body.location.trim() : "";
+    const note = typeof req.body.note === "string" ? req.body.note.trim() : "";
+    if (previousStatus !== existing.status || location || note) {
+      appendOrderEvent(existing, {
+        status: existing.status,
+        label: STATUS_LABELS[existing.status] || existing.status,
+        location,
+        note,
+      });
+    }
+
     await existing.save();
 
     if (previousStatus !== req.body.status && (req.body.status === "cancelled" || req.body.status === "returned") && !["cancelled", "returned"].includes(previousStatus)) {

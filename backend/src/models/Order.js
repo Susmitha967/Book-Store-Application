@@ -34,9 +34,24 @@ const returnRequestSchema = new mongoose.Schema(
   { _id: false }
 );
 
+const trackingEventSchema = new mongoose.Schema(
+  {
+    status: { type: String, required: true, trim: true, maxlength: 40 },
+    label: { type: String, required: true, trim: true, maxlength: 120 },
+    location: { type: String, trim: true, maxlength: 120, default: "" },
+    note: { type: String, trim: true, maxlength: 300, default: "" },
+    timestamp: { type: Date, default: Date.now },
+  },
+  { _id: false }
+);
+
 const orderSchema = new mongoose.Schema(
   {
     orderNumber: { type: String, required: true, unique: true },
+    trackingNumber: { type: String, trim: true, uppercase: true, default: "" },
+    carrier: { type: String, trim: true, maxlength: 80, default: "BookNest Express" },
+    estimatedDeliveryDate: { type: Date, default: null },
+    trackingEvents: { type: [trackingEventSchema], default: [] },
     customer: { type: mongoose.Schema.Types.ObjectId, ref: "User", required: true, index: true },
     customerName: { type: String, required: true, trim: true, maxlength: 100 },
     customerEmail: { type: String, required: true, lowercase: true, trim: true, maxlength: 254 },
@@ -75,6 +90,10 @@ orderSchema.index(
 orderSchema.index(
   { stripeSessionId: 1 },
   { unique: true, partialFilterExpression: { stripeSessionId: { $gt: "" } } }
+);
+orderSchema.index(
+  { trackingNumber: 1 },
+  { unique: true, partialFilterExpression: { trackingNumber: { $gt: "" } } }
 );
 
 export default mongoose.models.Order || mongoose.model("Order", orderSchema);

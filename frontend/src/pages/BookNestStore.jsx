@@ -73,8 +73,9 @@ function AuthPage({ mode }) {
           body: { email: formData.get("email") },
         });
         setFeedback({
-          type: "info",
+          type: data.data?.emailSent === false ? "error" : "info",
           message: data.message || "If an account exists for that email, a password reset link has been sent.",
+          resetUrl: data.data?.resetUrl || "",
         });
       } catch (error) {
         setFeedback({ type: "error", message: error instanceof Error ? error.message : "Could not send reset link." });
@@ -282,9 +283,16 @@ function AuthPage({ mode }) {
             )}
 
             {feedback && (
-              <p className={`auth-feedback ${feedback.type}`} role={feedback.type === "error" ? "alert" : "status"}>
-                {feedback.message}
-              </p>
+              <div className={`auth-feedback ${feedback.type}`} role={feedback.type === "error" ? "alert" : "status"}>
+                <p style={{ margin: 0 }}>{feedback.message}</p>
+                {feedback.resetUrl && (
+                  <p style={{ margin: "6px 0 0" }}>
+                    <a href={feedback.resetUrl} style={{ textDecoration: "underline", fontWeight: 700 }}>
+                      Open reset password page →
+                    </a>
+                  </p>
+                )}
+              </div>
             )}
           </form>
 
@@ -586,8 +594,91 @@ function CheckoutDrawer({
   );
 }
 
-/** Post-checkout modal confirming the placed order number, delivery window, and invoice download. */
-function OrderConfirmation({ order, storePolicy, onClose }) {
+const TRACKING_STEPS = [
+  { key: "placed", label: "Order placed" },
+  { key: "packed", label: "Packed" },
+  { key: "shipped", label: "Shipped" },
+  { key: "delivered", label: "Delivered" },
+];
+
+function getTrackingStepIndex(status) {
+  if (status === "delivered") return 3;
+  if (status === "shipped") return 2;
+  if (status === "packed") return 1;
+  return 0;
+}
+
+/** Visual 4-step delivery progress bar and timestamped tracking timeline. */
+function DeliveryTracker({ order }) {
+  const isClosed = order.status === "cancelled" || order.status === "returned";
+  const currentStep = getTrackingStepIndex(order.status);
+  const events = Array.isArray(order.trackingEvents) ? order.trackingEvents : [];
+
+  return (
+    <div className="delivery-tracker">
+      <div className="tracker-summary-row">
+        <div>
+          <span className="tracker-label">Tracking ID</span>
+          <strong className="mono-ref">{order.trackingNumber || order.orderNumber}</strong>
+        </div>
+        <div>
+          <span className="tracker-label">Carrier</span>
+          <strong>{order.carrier || "BookNest Express"}</strong>
+        </div>
+        <div>
+          <span className="tracker-label">{order.status === "delivered" ? "Delivered on" : "Est. delivery"}</span>
+          <strong>
+            {order.status === "delivered" && order.deliveredAt
+              ? new Date(order.deliveredAt).toLocaleDateString()
+              : order.estimatedDeliveryDate
+                ? new Date(order.estimatedDeliveryDate).toLocaleDateString()
+                : "3–5 business days"}
+          </strong>
+        </div>
+      </div>
+
+      {isClosed ? (
+        <div className={`tracker-closed-banner tracker-${order.status}`}>
+          This order has been <strong>{order.status}</strong>.
+        </div>
+      ) : (
+        <ol className="tracker-stepper" aria-label="Delivery progress">
+          {TRACKING_STEPS.map((step, index) => {
+            const state = index < currentStep ? "completed" : index === currentStep ? "active" : "upcoming";
+            return (
+              <li key={step.key} className={`tracker-step ${state}`}>
+                <span className="tracker-dot" aria-hidden="true">{index < currentStep ? "✓" : index + 1}</span>
+                <span className="tracker-step-label">{step.label}</span>
+              </li>
+            );
+          })}
+        </ol>
+      )}
+
+      {events.length > 0 && (
+        <div className="tracker-timeline">
+          <p className="tracker-timeline-title">Tracking history</p>
+          {events.map((event, index) => (
+            <div key={`${event.status}-${event.timestamp}-${index}`} className="tracker-event">
+              <span className={`tracker-event-dot${index === 0 ? " latest" : ""}`} aria-hidden="true" />
+              <div className="tracker-event-body">
+                <div className="tracker-event-top">
+                  <strong>{event.label}</strong>
+                  <small>{new Date(event.timestamp).toLocaleString()}</small>
+                </div>
+                {event.location && <small className="tracker-event-location">📍 {event.location}</small>}
+                {event.note && <p>{event.note}</p>}
+              </div>
+            </div>
+          ))}
+        </div>
+      )}
+    </div>
+  );
+}
+
+/** Post-checkout modal confirming the placed order number, tracking ID, delivery window, and return policy. */
+function OrderConfirmation({ order, storePolicy, onClose, onTrackOrder }) {
   const isOnlinePaid = order.paymentMethod === "razorpay" || order.paymentMethod === "stripe";
   const providerName = order.paymentMethod === "stripe" ? "Stripe" : "Razorpay";
   return (
@@ -602,6 +693,12 @@ function OrderConfirmation({ order, storePolicy, onClose }) {
             ? `Your online payment via ${providerName} was received successfully.`
             : "Please pay the delivery person when it arrives."}
         </p>
+        {order.trackingNumber && (
+          <p className="confirmation-ref">
+            Tracking ID: <code>{order.trackingNumber}</code>
+            {order.estimatedDeliveryDate ? ` · Est. ${new Date(order.estimatedDeliveryDate).toLocaleDateString()}` : ""}
+          </p>
+        )}
         <p className="confirmation-policy">
           Estimated delivery: <strong>{storePolicy.estimatedDeliveryDays}</strong> · Not happy with your order? Request a return within <strong>{storePolicy.returnWindowDays} days</strong> of delivery from <strong>Order history</strong>.
         </p>
@@ -609,7 +706,10 @@ function OrderConfirmation({ order, storePolicy, onClose }) {
           <p className="confirmation-ref">Payment ref: <code>{order.paymentId}</code></p>
         )}
         {order.notificationWarning && <p className="checkout-error" role="alert">{order.notificationWarning}</p>}
-        <button type="button" className="auth-submit" onClick={onClose}>Continue browsing</button>
+        <div className="confirmation-actions">
+          <button type="button" className="auth-submit" onClick={onTrackOrder}>Track order</button>
+          <button type="button" className="outline-button" onClick={onClose}>Continue browsing</button>
+        </div>
       </section>
     </div>
   );
@@ -869,7 +969,29 @@ function CustomerHub({
   const [orderActionBusy, setOrderActionBusy] = useState("");
   const [orderActionError, setOrderActionError] = useState("");
   const [orderActionNotice, setOrderActionNotice] = useState("");
+  const [expandedTrackOrderId, setExpandedTrackOrderId] = useState("");
+  const [trackRefInput, setTrackRefInput] = useState("");
+  const [trackResult, setTrackResult] = useState(null);
+  const [trackBusy, setTrackBusy] = useState(false);
+  const [trackError, setTrackError] = useState("");
   const savedBooks = books.filter((book) => wishlist.includes(book.id));
+
+  async function lookupTracking(event) {
+    event.preventDefault();
+    const ref = trackRefInput.trim().toUpperCase();
+    if (!ref) return;
+    setTrackBusy(true);
+    setTrackError("");
+    setTrackResult(null);
+    try {
+      const data = await requestBookApi(`/api/orders/track/${encodeURIComponent(ref)}`);
+      setTrackResult(data.data.tracking);
+    } catch (error) {
+      setTrackError(error instanceof Error ? error.message : "Could not find that order.");
+    } finally {
+      setTrackBusy(false);
+    }
+  }
 
   async function cancelOrder(order) {
     if (!window.confirm(`Cancel order ${order.orderNumber}?`)) return;
@@ -970,6 +1092,39 @@ function CustomerHub({
               <small>Approved returns restore inventory and online payments are refunded.</small>
             </div>
           </div>
+          <div className="track-lookup-card">
+            <form className="track-lookup-form" onSubmit={lookupTracking}>
+              <label htmlFor="track-order-input">
+                <strong>Track an order by Order # or Tracking ID</strong>
+                <div className="track-lookup-row">
+                  <input
+                    id="track-order-input"
+                    value={trackRefInput}
+                    onChange={(event) => setTrackRefInput(event.target.value)}
+                    placeholder="e.g. BN-173... or TRK-A1B2C3D4"
+                    maxLength={64}
+                    required
+                  />
+                  <button type="submit" className="primary-button" disabled={trackBusy}>
+                    {trackBusy ? "Checking…" : "Track"}
+                  </button>
+                </div>
+              </label>
+            </form>
+            {trackError && <p className="checkout-error" role="alert">{trackError}</p>}
+            {trackResult && (
+              <div className="track-lookup-result">
+                <div className="order-heading">
+                  <div>
+                    <strong>{trackResult.orderNumber}</strong>
+                    <span>Placed {new Date(trackResult.createdAt).toLocaleDateString()}</span>
+                  </div>
+                  <span className="order-status">{trackResult.status}</span>
+                </div>
+                <DeliveryTracker order={trackResult} />
+              </div>
+            )}
+          </div>
           {orderActionError && <p className="checkout-error" role="alert">{orderActionError}</p>}
           {orderActionNotice && <p className="inline-success" role="status">{orderActionNotice}</p>}
           {!user ? <div className="portal-card"><p>Sign in to see orders from your account.</p><a className="primary-button" href="/login">Sign in <span>→</span></a></div> : orders.length ? (
@@ -990,6 +1145,12 @@ function CustomerHub({
                     <p>{order.items.map((item) => `${item.title} × ${item.quantity}`).join(", ")}</p>
                     <p className="order-delivery-meta">
                       Delivery: <strong>{order.shipping === 0 ? "Free" : formatCurrency(order.shipping || 0)}</strong>
+                      {order.trackingNumber && (
+                        <> · Tracking: <code className="mono-ref">{order.trackingNumber}</code> ({order.carrier || "BookNest Express"})</>
+                      )}
+                      {order.estimatedDeliveryDate && order.status !== "delivered" && !["cancelled", "returned"].includes(order.status) && (
+                        <> · Est. <strong>{new Date(order.estimatedDeliveryDate).toLocaleDateString()}</strong></>
+                      )}
                       {order.returnEligible && order.returnDeadline && (
                         <> · Return eligible until <strong>{new Date(order.returnDeadline).toLocaleDateString()}</strong></>
                       )}
@@ -997,6 +1158,7 @@ function CustomerHub({
                         <> · {order.returnWindowDays || storePolicy.returnWindowDays}-day return window closed</>
                       )}
                     </p>
+                    {expandedTrackOrderId === order.id && <DeliveryTracker order={order} />}
                     {returnStatus !== "none" && (
                       <div className={`return-status-box return-${returnStatus}`}>
                         <strong>Return {returnStatus}</strong>
@@ -1009,6 +1171,13 @@ function CustomerHub({
                       <span>Total <strong>{formatCurrency(order.total)}</strong></span>
                       <span className="tracking-copy">{order.paymentMethod.toUpperCase()} · {order.paymentStatus}</span>
                       <div className="order-card-actions">
+                        <button
+                          className="outline-button"
+                          type="button"
+                          onClick={() => setExpandedTrackOrderId(expandedTrackOrderId === order.id ? "" : order.id)}
+                        >
+                          {expandedTrackOrderId === order.id ? "Hide tracking" : "Track delivery"}
+                        </button>
                         {canCancel && (
                           <button
                             className="outline-button danger-outline"
@@ -1210,6 +1379,8 @@ function Dashboard({ role, user, inventory, onSaveBook, onDeleteBook, onBack, on
   const [paymentsError, setPaymentsError] = useState("");
   const [paymentMethodFilter, setPaymentMethodFilter] = useState("");
   const [paymentStatusFilter, setPaymentStatusFilter] = useState("");
+  const [trackingOrder, setTrackingOrder] = useState(null);
+  const [trackingBusy, setTrackingBusy] = useState(false);
   const seller = role === "seller";
   const displayName = user?.name || "BookNest";
   const displayInitials = displayName.trim().split(/\s+/).slice(0, 2).map((part) => part.charAt(0)).join("").toUpperCase();
@@ -1474,6 +1645,35 @@ function Dashboard({ role, user, inventory, onSaveBook, onDeleteBook, onBack, on
     }
   }
 
+  async function submitTrackingUpdate(event) {
+    event.preventDefault();
+    if (!trackingOrder) return;
+    const form = new FormData(event.currentTarget);
+    setTrackingBusy(true);
+    setOrdersError("");
+    try {
+      const data = await requestBookApi(`/api/orders/${trackingOrder.id}/tracking`, {
+        method: "POST",
+        body: {
+          carrier: form.get("carrier"),
+          trackingNumber: form.get("trackingNumber"),
+          estimatedDeliveryDate: form.get("estimatedDeliveryDate") || undefined,
+          status: form.get("status") || undefined,
+          label: form.get("label"),
+          location: form.get("location"),
+          note: form.get("note"),
+        },
+      });
+      setDashboardOrders((current) => current.map((item) => item.id === trackingOrder.id ? data.data.order : item));
+      setTrackingOrder(null);
+      setNotice(`Tracking updated for ${trackingOrder.orderNumber}.`);
+    } catch (error) {
+      setOrdersError(error instanceof Error ? error.message : "Could not update tracking.");
+    } finally {
+      setTrackingBusy(false);
+    }
+  }
+
   async function removeBook(book) {
     if (!window.confirm(`Remove “${book.title}” from the catalog?`)) return;
     setActionError("");
@@ -1527,6 +1727,7 @@ function Dashboard({ role, user, inventory, onSaveBook, onDeleteBook, onBack, on
                             <td>
                               <strong>{order.orderNumber}</strong>
                               <small className="table-subtext">{new Date(order.createdAt).toLocaleDateString()}</small>
+                              {order.trackingNumber && <small className="table-subtext mono-ref">{order.trackingNumber}</small>}
                             </td>
                             {!seller && <td>{order.customerName}</td>}
                             <td>{formatCurrency(order.total)}</td>
@@ -1557,16 +1758,21 @@ function Dashboard({ role, user, inventory, onSaveBook, onDeleteBook, onBack, on
                             )}
                             {!seller && (
                               <td>
-                                <select value={order.status} onChange={(event) => updateOrderStatus(order, event.target.value)} aria-label={`Update status for ${order.orderNumber}`}>
-                                  <option value="pending">Pending</option>
-                                  <option value="confirmed">Confirmed</option>
-                                  <option value="processing">Processing</option>
-                                  <option value="packed">Packed</option>
-                                  <option value="shipped">Shipped</option>
-                                  <option value="delivered">Delivered</option>
-                                  <option value="cancelled">Cancelled</option>
-                                  <option value="returned">Returned</option>
-                                </select>
+                                <div className="admin-return-cell">
+                                  <select value={order.status} onChange={(event) => updateOrderStatus(order, event.target.value)} aria-label={`Update status for ${order.orderNumber}`}>
+                                    <option value="pending">Pending</option>
+                                    <option value="confirmed">Confirmed</option>
+                                    <option value="processing">Processing</option>
+                                    <option value="packed">Packed</option>
+                                    <option value="shipped">Shipped</option>
+                                    <option value="delivered">Delivered</option>
+                                    <option value="cancelled">Cancelled</option>
+                                    <option value="returned">Returned</option>
+                                  </select>
+                                  <button type="button" className="outline-button compact-btn" onClick={() => setTrackingOrder(order)}>
+                                    Update tracking
+                                  </button>
+                                </div>
                               </td>
                             )}
                           </tr>
@@ -1576,6 +1782,67 @@ function Dashboard({ role, user, inventory, onSaveBook, onDeleteBook, onBack, on
                   </table>
                 </div>
               ) : <p>No orders recorded yet.</p>}
+              {!seller && trackingOrder && (
+                <form className="admin-tracking-form" onSubmit={submitTrackingUpdate}>
+                  <div className="admin-tracking-heading">
+                    <h3>Add tracking checkpoint — {trackingOrder.orderNumber}</h3>
+                    <button type="button" className="outline-button compact-btn" onClick={() => setTrackingOrder(null)}>Close</button>
+                  </div>
+                  <div className="checkout-fields">
+                    <label>
+                      Carrier
+                      <select name="carrier" defaultValue={trackingOrder.carrier || "BookNest Express"}>
+                        {["BookNest Express", "BlueDart", "Delhivery", "DTDC", "India Post", "Amazon Shipping"].map((c) => (
+                          <option key={c} value={c}>{c}</option>
+                        ))}
+                      </select>
+                    </label>
+                    <label>
+                      Tracking ID
+                      <input name="trackingNumber" defaultValue={trackingOrder.trackingNumber || ""} maxLength={64} />
+                    </label>
+                    <label>
+                      Order status
+                      <select name="status" defaultValue={trackingOrder.status}>
+                        <option value="pending">Pending</option>
+                        <option value="confirmed">Confirmed</option>
+                        <option value="processing">Processing</option>
+                        <option value="packed">Packed</option>
+                        <option value="shipped">Shipped</option>
+                        <option value="delivered">Delivered</option>
+                        <option value="cancelled">Cancelled</option>
+                        <option value="returned">Returned</option>
+                      </select>
+                    </label>
+                    <label>
+                      Est. delivery date
+                      <input
+                        name="estimatedDeliveryDate"
+                        type="date"
+                        defaultValue={trackingOrder.estimatedDeliveryDate ? new Date(trackingOrder.estimatedDeliveryDate).toISOString().slice(0, 10) : ""}
+                      />
+                    </label>
+                    <label>
+                      Checkpoint label
+                      <input name="label" placeholder="e.g. Arrived at sort facility / Out for delivery" maxLength={120} required />
+                    </label>
+                    <label>
+                      Location / Hub
+                      <input name="location" placeholder="e.g. Hyderabad Hub" maxLength={120} />
+                    </label>
+                    <label>
+                      Note (optional)
+                      <textarea name="note" rows="2" maxLength={300} placeholder="Additional update for the customer" />
+                    </label>
+                  </div>
+                  <div className="form-buttons">
+                    <button type="submit" className="primary-button" disabled={trackingBusy}>
+                      {trackingBusy ? "Saving…" : "Save tracking update"}
+                    </button>
+                    <button type="button" className="outline-button" onClick={() => setTrackingOrder(null)}>Cancel</button>
+                  </div>
+                </form>
+              )}
             </div>
           )}
           {section === "Payments" && (
@@ -1638,7 +1905,7 @@ function Dashboard({ role, user, inventory, onSaveBook, onDeleteBook, onBack, on
               )}
             </div>
           )}
-          {section === "Coupons" && <div className="dashboard-table-card">{couponsError && <p className="checkout-error" role="alert">{couponsError}</p>}{couponsLoading ? <p>Loading coupons…</p> : coupons.length ? <div className="table-scroll"><table><thead><tr><th>Code</th><th>Discount</th><th>Uses</th><th>Status</th><th>Action</th></tr></thead><tbody>{coupons.map((coupon) => <tr key={coupon.id}><td>{coupon.code}</td><td>{coupon.percent}%</td><td>{coupon.usageCount}</td><td>{coupon.active ? "Active" : "Inactive"}</td><td><button className="outline-button" type="button" onClick={() => toggleCoupon(coupon)}>{coupon.active ? "Deactivate" : "Activate"}</button></td></tr>)}</tbody></table></div> : !couponsError && <p>No coupons created yet.</p>}</div>}
+          {section === "Coupons" && <div className="dashboard-table-card">{couponsError && <p className="checkout-error" role="alert">{couponsError}</p>}{couponsLoading ? <p>Loading coupons…</p> : coupons.length ? <div className="table-scroll"><table><thead><tr><th>Code</th><th>Discount</th><th>Min order</th><th>Uses</th><th>Status</th><th>Action</th></tr></thead><tbody>{coupons.map((coupon) => <tr key={coupon.id}><td><strong>{coupon.code}</strong></td><td>{coupon.discountType === "flat" ? `${formatCurrency(coupon.flatAmount)} flat` : `${coupon.percent}%`}</td><td>{coupon.minOrderAmount > 0 ? formatCurrency(coupon.minOrderAmount) : "None"}</td><td>{coupon.usageLimit ? `${coupon.usageCount} / ${coupon.usageLimit}` : coupon.usageCount}</td><td>{coupon.active ? "Active" : "Inactive"}</td><td><button className="outline-button" type="button" onClick={() => toggleCoupon(coupon)}>{coupon.active ? "Deactivate" : "Activate"}</button></td></tr>)}</tbody></table></div> : !couponsError && <p>No coupons created yet.</p>}</div>}
           {["Sales reports", "Analytics", "Reports"].includes(section) && <div className="chart-card report-panel"><h3>Database report</h3><p>Report totals are calculated from saved order records.</p><p>{dashboardOrders.length} orders · {formatCurrency(orderValue)} recorded order value</p><button className="primary-button" type="button" onClick={() => { const rows = ["Order,Customer,Total,Status", ...dashboardOrders.map((order) => `${order.orderNumber},"${order.customerName || "Seller items"}",${order.total},${order.status}`)]; const link = document.createElement("a"); link.href = URL.createObjectURL(new Blob([rows.join("\n")], { type: "text/csv" })); link.download = "booknest-orders.csv"; link.click(); URL.revokeObjectURL(link.href); setNotice("Database order report downloaded."); }} disabled={ordersLoading || dashboardOrders.length === 0}>↓ Download order report</button></div>}
           {section === "Sessions" && <SessionsPanel user={user} onSignedOutCurrent={onSignedOutCurrent} />}
         </section>
@@ -2176,6 +2443,8 @@ export default function App() {
     setCartOpen(false);
     setOrderConfirmation({
       orderNumber: result.order.orderNumber,
+      trackingNumber: result.order.trackingNumber || "",
+      estimatedDeliveryDate: result.order.estimatedDeliveryDate || null,
       paymentMethod: result.order.paymentMethod,
       paymentStatus: result.order.paymentStatus,
       paymentId: result.order.paymentId || "",
@@ -2475,7 +2744,15 @@ export default function App() {
         />
       )}
       {orderConfirmation && (
-        <OrderConfirmation order={orderConfirmation} storePolicy={storePolicy} onClose={() => setOrderConfirmation(null)} />
+        <OrderConfirmation
+          order={orderConfirmation}
+          storePolicy={storePolicy}
+          onClose={() => setOrderConfirmation(null)}
+          onTrackOrder={() => {
+            setOrderConfirmation(null);
+            setActiveView("orders");
+          }}
+        />
       )}
       <BookDetails book={detailBook} user={user} onClose={() => setDetailBook(null)} onAdd={addToCart} wishlisted={detailBook ? wishlist.includes(detailBook.id) : false} onWishlist={toggleWishlist} />
     </>

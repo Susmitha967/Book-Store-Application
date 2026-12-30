@@ -339,6 +339,8 @@ router.post("/forgot-password", async (req, res, next) => {
 
     const user = await User.findOne({ email: email.trim().toLowerCase() });
     let devResetData = null;
+    let emailSent = false;
+    let emailReason = "";
 
     if (user) {
       const rawToken = randomBytes(32).toString("hex");
@@ -346,8 +348,9 @@ router.post("/forgot-password", async (req, res, next) => {
       user.passwordResetExpiresAt = new Date(Date.now() + resetTokenTtlMs);
       await user.save();
 
-      const resetUrl = `${env.clientUrl}/reset-password?token=${rawToken}`;
-      await sendEmail({
+      const primaryClientUrl = env.clientUrl.split(",")[0].trim().replace(/\/+$/, "") || "http://localhost:5173";
+      const resetUrl = `${primaryClientUrl}/reset-password?token=${rawToken}`;
+      const mailResult = await sendEmail({
         to: user.email,
         subject: "BookNest — Password Reset Request",
         text: `Hi ${user.name},\n\nReset your BookNest password using this link (valid for 15 minutes):\n${resetUrl}\n\nReset Token: ${rawToken}\n\nIf you did not request this, you can ignore this email.`,
@@ -355,18 +358,33 @@ router.post("/forgot-password", async (req, res, next) => {
         meta: { type: "password_reset", resetUrl, token: rawToken },
       });
 
+      emailSent = Boolean(mailResult?.sent);
+      emailReason = mailResult?.reason || "";
+
       if (env.nodeEnv !== "production") {
         devResetData = {
           resetToken: rawToken,
           resetUrl,
           expiresAt: user.passwordResetExpiresAt.toISOString(),
+          emailSent,
+          ...(emailReason ? { emailReason } : {}),
         };
       }
     }
 
+    let message = "If an account exists for that email, password reset instructions have been sent.";
+    if (env.nodeEnv !== "production" && user && !emailSent) {
+      message =
+        emailReason === "email-provider-not-configured"
+          ? "No email service is configured in backend/.env yet (add SMTP_* or GOOGLE_EMAIL_WEBHOOK_URL to send real emails). Use the reset link below for now."
+          : `Could not send the email (${emailReason || "delivery failed"}). Use the reset link below for now.`;
+    } else if (emailSent) {
+      message = "Password reset link sent to your email. Please check your inbox and spam folder.";
+    }
+
     res.status(200).json({
       success: true,
-      message: "If an account exists for that email, password reset instructions have been generated.",
+      message,
       ...(devResetData ? { data: devResetData } : {}),
     });
   } catch (error) {
