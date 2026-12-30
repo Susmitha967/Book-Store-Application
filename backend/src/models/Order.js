@@ -1,5 +1,9 @@
+/**
+ * Mongoose schema for customer orders, line items, payment references, return requests, and fulfillment status.
+ */
 import mongoose from "mongoose";
 
+// Snapshot of a purchased book at checkout time
 const orderItemSchema = new mongoose.Schema(
   {
     bookId: { type: mongoose.Schema.Types.ObjectId, ref: "Book", required: true },
@@ -13,6 +17,7 @@ const orderItemSchema = new mongoose.Schema(
   { _id: false }
 );
 
+// Tracks post-delivery return request lifecycle
 const returnRequestSchema = new mongoose.Schema(
   {
     status: {
@@ -61,10 +66,12 @@ const orderSchema = new mongoose.Schema(
   { timestamps: true }
 );
 
+// Partial unique indexes prevent duplicate orders from retried payment webhooks
 orderSchema.index(
   { razorpayOrderId: 1 },
   { unique: true, partialFilterExpression: { razorpayOrderId: { $gt: "" } } }
 );
+// Partial unique indexes prevent duplicate orders from retried payment webhooks
 orderSchema.index(
   { stripeSessionId: 1 },
   { unique: true, partialFilterExpression: { stripeSessionId: { $gt: "" } } }

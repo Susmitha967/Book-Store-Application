@@ -1,3 +1,6 @@
+/**
+ * Per-user wishlist routes: list saved book IDs, toggle wishlist items, and move items to cart.
+ */
 import { Router } from "express";
 import mongoose from "mongoose";
 import AppError from "../utils/AppError.js";
@@ -9,6 +12,7 @@ import { formatCartResponse } from "./cartRoutes.js";
 const router = Router();
 router.use(requireAuth);
 
+// Return all book IDs saved in the signed-in user's wishlist
 router.get("/", async (req, res, next) => {
   try {
     const user = await User.findById(req.user.id).select("wishlist").lean();
@@ -19,6 +23,7 @@ router.get("/", async (req, res, next) => {
   }
 });
 
+// Move a book from wishlist into the shopping cart with live stock validation
 router.post("/:bookId/move-to-cart", async (req, res, next) => {
   try {
     const { bookId } = req.params;
@@ -66,6 +71,7 @@ router.post("/:bookId/move-to-cart", async (req, res, next) => {
   }
 });
 
+// Add or remove a book from the user's wishlist based on boolean body.saved
 router.put("/:bookId", async (req, res, next) => {
   try {
     if (!mongoose.isValidObjectId(req.params.bookId) || typeof req.body?.saved !== "boolean") {
@@ -86,6 +92,7 @@ router.put("/:bookId", async (req, res, next) => {
   }
 });
 
+// Move a book from wishlist into the shopping cart with live stock validation
 router.post("/:bookId/move-to-cart", async (req, res, next) => {
   try {
     const { bookId } = req.params;

@@ -1,3 +1,6 @@
+/**
+ * Seller onboarding application routes: customer submission/status and admin review/approval.
+ */
 import { Router } from "express";
 import AppError from "../utils/AppError.js";
 import User from "../models/User.js";
@@ -6,6 +9,7 @@ import { requireAuth, requireRole } from "../middleware/auth.js";
 
 const router = Router();
 
+// Fetch the signed-in customer's own seller application status
 router.get("/mine", requireAuth, async (req, res, next) => {
   try {
     const user = await User.findById(req.user.id).select("sellerApplication").lean();
@@ -18,6 +22,7 @@ router.get("/mine", requireAuth, async (req, res, next) => {
   }
 });
 
+// Submit a new seller application (customers only)
 router.post("/", requireAuth, async (req, res, next) => {
   try {
     if (req.user.role !== "customer") {
@@ -80,6 +85,7 @@ router.post("/", requireAuth, async (req, res, next) => {
   }
 });
 
+// List all pending seller applications for admin review
 router.get("/", requireAuth, requireRole("admin"), async (_req, res, next) => {
   try {
     const applicants = await User.find({ "sellerApplication.status": "pending" })
@@ -100,6 +106,7 @@ router.get("/", requireAuth, requireRole("admin"), async (_req, res, next) => {
   }
 });
 
+// Approve or reject a pending seller application and notify the applicant
 router.patch("/:userId/review", requireAuth, requireRole("admin"), async (req, res, next) => {
   try {
     const { decision } = req.body || {};

@@ -1,3 +1,7 @@
+/**
+ * Shared checkout, coupon, inventory, return-window, and order-creation helpers
+ * used across COD, Razorpay, and Stripe order flows.
+ */
 import { randomBytes } from "node:crypto";
 import mongoose from "mongoose";
 import AppError from "./AppError.js";
@@ -20,6 +24,7 @@ export const RETURN_REASONS = [
   "Changed my mind",
 ];
 
+/** Compute the return deadline date for delivered orders within the return window. */
 export function getReturnDeadline(order) {
   if (order.status !== "delivered") return null;
   const baseDate = order.deliveredAt || order.updatedAt || order.createdAt;
@@ -28,6 +33,7 @@ export function getReturnDeadline(order) {
   return new Date(new Date(baseDate).getTime() + windowDays * 24 * 60 * 60 * 1000);
 }
 
+/** Check whether a delivered order has no active return request and is within the return window. */
 export function isReturnEligible(order) {
   if (order.status !== "delivered") return false;
   if (order.returnRequest?.status && order.returnRequest.status !== "none") return false;
@@ -35,6 +41,7 @@ export function isReturnEligible(order) {
   return Boolean(deadline && deadline.getTime() >= Date.now());
 }
 
+/** Calculate the discount amount for either a flat or percentage coupon. */
 export function calculateCouponDiscount(coupon, subtotal) {
   if (!coupon) return 0;
   if (coupon.discountType === "flat") {
@@ -44,6 +51,7 @@ export function calculateCouponDiscount(coupon, subtotal) {
   return Math.round(subtotal * percent) / 100;
 }
 
+/** Load an active coupon and verify expiry, usage limits, and minimum order subtotal. */
 export async function validateCouponForSubtotal(rawCode, subtotal) {
   const code = typeof rawCode === "string" ? rawCode.trim().toUpperCase() : "";
   if (!code) return null;
@@ -65,6 +73,7 @@ export async function validateCouponForSubtotal(rawCode, subtotal) {
   return coupon;
 }
 
+/** Validate customer name, email, phone, and shipping address fields. */
 export function validateCustomerInput(customer) {
   if (
     !customer ||
@@ -83,6 +92,7 @@ export function validateCustomerInput(customer) {
   }
 }
 
+/** Validate cart items against MongoDB books/stock and compute subtotal, shipping, discount, and total. */
 export async function buildCheckoutSummary({ customer, items, couponCode = "" }) {
   validateCustomerInput(customer);
 
@@ -148,6 +158,7 @@ export async function buildCheckoutSummary({ customer, items, couponCode = "" })
   };
 }
 
+/** Atomically decrement stock for each ordered book, rolling back on any shortfall. */
 export async function decrementInventory(orderItems) {
   const decremented = [];
   try {
@@ -169,6 +180,7 @@ export async function decrementInventory(orderItems) {
   }
 }
 
+/** Restore book stock quantities when an order is cancelled or rolled back. */
 export async function restoreInventory(orderItems) {
   for (const item of orderItems) {
     try {
@@ -179,6 +191,7 @@ export async function restoreInventory(orderItems) {
   }
 }
 
+/** Format an Order document into the public API response shape. */
 export function orderResponse(order) {
   return {
     id: order._id.toString(),
@@ -223,6 +236,7 @@ export function orderResponse(order) {
   };
 }
 
+/** Decrement inventory, create an Order record, update coupon usage, clear cart, and notify customer. */
 export async function createOrderWithInventory({
   userId,
   customer,

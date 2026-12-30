@@ -1,3 +1,6 @@
+/**
+ * Mongoose schema for bookstore catalog items, pricing, stock, cover metadata, and seller ownership.
+ */
 import mongoose from "mongoose";
 
 const bookSchema = new mongoose.Schema(

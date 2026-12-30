@@ -1,3 +1,7 @@
+/**
+ * Main BookNest storefront, authentication pages, customer account hub, checkout drawer,
+ * and seller/admin dashboards.
+ */
 import React, { useEffect, useMemo, useState } from "react";
 import BookCard from "../components/BookCard.jsx";
 import BookCoverArt from "../components/BookCoverArt.jsx";
@@ -7,6 +11,7 @@ import { formatCurrency } from "../utils/currency.js";
 import { loadRazorpayScript } from "../utils/razorpay.js";
 import { signInWithGooglePopup } from "../utils/firebaseAuth.js";
 
+/** Password field with show/hide visibility toggle. */
 function PasswordInput({ id, label, autoComplete, value, onChange, minLength }) {
   const [visible, setVisible] = useState(false);
 
@@ -38,6 +43,7 @@ function PasswordInput({ id, label, autoComplete, value, onChange, minLength }) 
   );
 }
 
+/** Renders /login, /signup, /forgot-password, and /reset-password views including Google Sign-In. */
 function AuthPage({ mode }) {
   const isSignup = mode === "signup";
   const isForgot = mode === "forgot";
@@ -301,6 +307,7 @@ function AuthPage({ mode }) {
   );
 }
 
+/** Slide-over shopping bag and checkout drawer supporting coupons, COD, Razorpay, and Stripe. */
 function CheckoutDrawer({
   cartItems,
   subtotal,
@@ -579,6 +586,7 @@ function CheckoutDrawer({
   );
 }
 
+/** Post-checkout modal confirming the placed order number, delivery window, and invoice download. */
 function OrderConfirmation({ order, storePolicy, onClose }) {
   const isOnlinePaid = order.paymentMethod === "razorpay" || order.paymentMethod === "stripe";
   const providerName = order.paymentMethod === "stripe" ? "Stripe" : "Razorpay";
@@ -607,6 +615,7 @@ function OrderConfirmation({ order, storePolicy, onClose }) {
   );
 }
 
+/** Generate and download a plain-text order invoice summary from the client. */
 function downloadInvoice(order, storePolicy) {
   const windowDays = order.returnWindowDays || storePolicy?.returnWindowDays || 7;
   const deliveryLine = order.shipping === 0 ? "Free" : formatCurrency(order.shipping || 0);
@@ -618,6 +627,7 @@ function downloadInvoice(order, storePolicy) {
   URL.revokeObjectURL(link.href);
 }
 
+/** Customer UI panel to submit, view, or resubmit a seller onboarding application. */
 function SellerApplicationPanel({ user }) {
   const [application, setApplication] = useState(null);
   const [shopName, setShopName] = useState("");
@@ -689,6 +699,7 @@ function SellerApplicationPanel({ user }) {
   );
 }
 
+/** Account security panel displaying active sessions with single-device and bulk sign-out. */
 function SessionsPanel({ user, onSignedOutCurrent }) {
   const [sessions, setSessions] = useState([]);
   const [loading, setLoading] = useState(Boolean(user));
@@ -827,6 +838,7 @@ function SessionsPanel({ user, onSignedOutCurrent }) {
   );
 }
 
+/** Customer account portal (profile, saved orders, return requests, wishlist, notifications, sessions). */
 function CustomerHub({
   view,
   books,
@@ -1067,6 +1079,7 @@ function CustomerHub({
   );
 }
 
+/** Book details modal displaying synopsis, ISBN, stock availability, and customer reviews. */
 function BookDetails({ book, user, onClose, onAdd, wishlisted, onWishlist }) {
   const [rating, setRating] = useState(5);
   const [reviewText, setReviewText] = useState("");
@@ -1167,6 +1180,7 @@ const dashboardSections = {
   admin: ["Overview", "Users", "Seller applications", "Sellers", "Books", "Categories", "Inventory", "Orders", "Payments", "Coupons", "Analytics", "Reports", "Sessions"],
 };
 
+/** Role-aware Seller and Admin dashboard for catalog, users, applications, orders, coupons, and reports. */
 function Dashboard({ role, user, inventory, onSaveBook, onDeleteBook, onBack, onSignedOutCurrent }) {
   const [section, setSection] = useState("Overview");
   const [showForm, setShowForm] = useState(false);
@@ -1638,6 +1652,7 @@ const GUEST_CART_STORAGE_KEY = "booknest_guest_cart";
 
 let unauthorizedHandler = null;
 
+/** Load persisted guest cart items from localStorage safely. */
 function readGuestCart() {
   try {
     const raw = window.localStorage.getItem(GUEST_CART_STORAGE_KEY);
@@ -1652,6 +1667,7 @@ function readGuestCart() {
   }
 }
 
+/** Persist guest cart items to localStorage (or clear when empty). */
 function writeGuestCart(items) {
   try {
     if (!items || items.length === 0) {
@@ -1664,6 +1680,7 @@ function writeGuestCart(items) {
   }
 }
 
+/** Remove the guest cart entry from localStorage after login merge or checkout. */
 function clearGuestCart() {
   try {
     window.localStorage.removeItem(GUEST_CART_STORAGE_KEY);
@@ -1672,6 +1689,7 @@ function clearGuestCart() {
   }
 }
 
+/** Normalize server cart items into { id, quantity } objects used by UI state. */
 function mapServerCart(serverItems = []) {
   return serverItems.map((item) => ({
     id: item.bookId || item.id,
@@ -1679,6 +1697,7 @@ function mapServerCart(serverItems = []) {
   }));
 }
 
+/** Credentialed fetch wrapper for BookNest API endpoints with unified error and 401 handling. */
 async function requestBookApi(path, { method = "GET", body, signal } = {}) {
   let response;
   try {
@@ -1717,6 +1736,7 @@ async function requestBookApi(path, { method = "GET", body, signal } = {}) {
   return data;
 }
 
+/** Fetch the currently authenticated user session on app startup (returns null on 401). */
 async function requestCurrentUser(signal) {
   let response;
   try {
@@ -1755,6 +1775,7 @@ const DEFAULT_STORE_POLICY = {
   ],
 };
 
+/** Top-level BookNest application component managing catalog, cart, auth state, and view routing. */
 export default function App() {
   const [query, setQuery] = useState("");
   const [category, setCategory] = useState("All books");

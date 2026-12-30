@@ -1,3 +1,6 @@
+/**
+ * Alternative rotating access/refresh token helper (short-lived access JWT + rotating refresh JWT).
+ */
 import { createHash, randomBytes } from "node:crypto";
 import jwt from "jsonwebtoken";
 import env from "../config/env.js";
@@ -8,6 +11,7 @@ const REFRESH_MAX_AGE_MS = 7 * 24 * 60 * 60 * 1000;
 const REMEMBER_REFRESH_MAX_AGE_MS = 30 * 24 * 60 * 60 * 1000;
 const MAX_ACTIVE_SESSIONS = 5;
 
+/** Hash a refresh token with SHA-256 before storing or matching against User.sessions. */
 export function hashSessionToken(token) {
   return createHash("sha256").update(token).digest("hex");
 }
@@ -22,12 +26,14 @@ function cookieOptions(maxAge) {
   };
 }
 
+/** Clear both access and refresh HTTP-only cookies. */
 export function clearSessionCookies(res) {
   const opts = cookieOptions();
   res.clearCookie(env.authCookieName, opts);
   res.clearCookie(env.refreshCookieName, opts);
 }
 
+/** Issue new access and refresh JWT cookies and record the hashed refresh token on User. */
 export async function issueSessionTokens(res, user, { remember = false, replaceTokenHash = null } = {}) {
   const userId = user._id.toString();
   const jti = randomBytes(24).toString("hex");
@@ -68,6 +74,7 @@ export async function issueSessionTokens(res, user, { remember = false, replaceT
   res.cookie(env.refreshCookieName, refreshToken, cookieOptions(refreshMaxAge));
 }
 
+/** Verify the refresh cookie, rotate its hash, and issue a fresh token pair. */
 export async function rotateRefreshSession(req, res) {
   const refreshToken = req.cookies?.[env.refreshCookieName];
   if (!refreshToken || typeof refreshToken !== "string") {
@@ -116,6 +123,7 @@ export async function rotateRefreshSession(req, res) {
   };
 }
 
+/** Revoke the current refresh token from User.sessions and clear auth cookies. */
 export async function revokeSessionToken(req, res) {
   const refreshToken = req.cookies?.[env.refreshCookieName];
   clearSessionCookies(res);

@@ -1,3 +1,6 @@
+/**
+ * Mongoose schema for book genres/categories with URL-safe slug and active flag.
+ */
 import mongoose from "mongoose";
 
 const categorySchema = new mongoose.Schema(

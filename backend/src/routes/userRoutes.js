@@ -1,3 +1,6 @@
+/**
+ * Admin-only user management routes: list users, create staff accounts, and update roles/status.
+ */
 import { Router } from "express";
 import bcrypt from "bcryptjs";
 import AppError from "../utils/AppError.js";
@@ -7,6 +10,7 @@ import { requireAuth, requireRole } from "../middleware/auth.js";
 const router = Router();
 const staffRoles = ["seller", "admin"];
 
+/** Serialize a User document for the admin users table. */
 function userResponse(user) {
   return {
     id: user._id.toString(),
@@ -21,6 +25,7 @@ function userResponse(user) {
   };
 }
 
+/** Translate duplicate-email and validation errors into HTTP errors. */
 function handleUserError(error, next) {
   if (error.code === 11000) {
     return next(new AppError("An account with this email already exists.", 409));
@@ -33,6 +38,7 @@ function handleUserError(error, next) {
 
 router.use(requireAuth, requireRole("admin"));
 
+// List all registered user accounts sorted newest first (admin only)
 router.get("/", async (_req, res, next) => {
   try {
     const users = await User.find()
@@ -45,6 +51,7 @@ router.get("/", async (_req, res, next) => {
   }
 });
 
+// Create a trusted seller or admin account (admin only)
 router.post("/", async (req, res, next) => {
   try {
     const { name, email, password, role } = req.body || {};
@@ -74,6 +81,7 @@ router.post("/", async (req, res, next) => {
   }
 });
 
+// Change a user's role between customer, seller, and admin (admin only)
 router.patch("/:id/role", async (req, res, next) => {
   try {
     const { role } = req.body || {};
@@ -99,6 +107,7 @@ router.patch("/:id/role", async (req, res, next) => {
   }
 });
 
+// Activate or deactivate a user account (admin only)
 router.patch("/:id/status", async (req, res, next) => {
   try {
     const { isActive } = req.body || {};

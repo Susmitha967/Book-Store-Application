@@ -1,7 +1,11 @@
+/**
+ * Lazy loader for the external Razorpay Checkout script (checkout.js).
+ */
 const RAZORPAY_SCRIPT_SRC = "https://checkout.razorpay.com/v1/checkout.js";
 
 let scriptPromise = null;
 
+/** Inject Razorpay's checkout script once and resolve true when window.Razorpay is ready. */
 export function loadRazorpayScript() {
   if (typeof window !== "undefined" && window.Razorpay) {
     return Promise.resolve(true);

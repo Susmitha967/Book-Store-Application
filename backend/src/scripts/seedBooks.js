@@ -1,3 +1,6 @@
+/**
+ * CLI script to seed or upsert the initial sample book catalog by ISBN into MongoDB.
+ */
 import { connectDatabase, disconnectDatabase } from "../config/db.js";
 import Book from "../models/Book.js";
 

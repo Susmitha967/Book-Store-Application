@@ -1,3 +1,6 @@
+/**
+ * Mongoose schema for temporary checkout intents awaiting Razorpay/Stripe payment completion (TTL 24h).
+ */
 import mongoose from "mongoose";
 
 const pendingItemSchema = new mongoose.Schema(

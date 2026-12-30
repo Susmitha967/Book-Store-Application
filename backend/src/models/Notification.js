@@ -1,3 +1,6 @@
+/**
+ * Mongoose schema for per-user in-app notifications (welcome, order updates, payments, returns).
+ */
 import mongoose from "mongoose";
 
 const notificationSchema = new mongoose.Schema(

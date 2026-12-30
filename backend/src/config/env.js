@@ -1,3 +1,6 @@
+/**
+ * Centralized environment configuration loader for server, database, auth, payments, and email.
+ */
 import dotenv from "dotenv";
 import { randomBytes } from "node:crypto";
 
@@ -5,6 +8,7 @@ dotenv.config();
 
 const nodeEnv = process.env.NODE_ENV || "development";
 
+// Warn in development when JWT_SECRET is omitted so ephemeral sessions are understood
 const jwtSecretFromEnv = process.env.JWT_SECRET?.trim() || "";
 if (!jwtSecretFromEnv && nodeEnv === "development") {
   console.warn("[BookNest] JWT_SECRET is missing in backend/.env — using an ephemeral dev secret (sessions will reset on restart).");

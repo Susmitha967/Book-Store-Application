@@ -1,3 +1,7 @@
+/**
+ * Order lifecycle routes: shipping/return policy, customer/seller history, COD checkout,
+ * PDF invoice generation, cancellations, return requests, and admin status management.
+ */
 import { Router } from "express";
 import mongoose from "mongoose";
 import PDFDocument from "pdfkit";
@@ -22,6 +26,7 @@ const router = Router();
 const VALID_STATUSES = ["pending", "confirmed", "processing", "packed", "shipped", "delivered", "cancelled", "returned"];
 const CANCELLABLE_STATUSES = ["pending", "confirmed", "processing"];
 
+// Expose public delivery thresholds and return window policy for the storefront
 router.get("/policy", (_req, res) => {
   res.status(200).json({
     success: true,
@@ -35,6 +40,7 @@ router.get("/policy", (_req, res) => {
   });
 });
 
+// List orders for the signed-in customer or matching line-items for a seller
 router.get("/mine", requireAuth, async (req, res, next) => {
   try {
     if (req.user.role === "seller") {
@@ -73,6 +79,7 @@ router.get("/mine", requireAuth, async (req, res, next) => {
   }
 });
 
+// Fetch details for a single order (accessible to owner, involved seller, or admin)
 router.get("/:id", requireAuth, async (req, res, next) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) {
@@ -100,6 +107,7 @@ router.get("/:id", requireAuth, async (req, res, next) => {
   }
 });
 
+// Generate and stream a downloadable PDF tax invoice for an order
 router.get("/:id/invoice", requireAuth, async (req, res, next) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) {
@@ -181,6 +189,7 @@ router.get("/:id/invoice", requireAuth, async (req, res, next) => {
   }
 });
 
+// Place a Cash on Delivery order with atomic inventory decrement
 router.post("/cod", requireAuth, async (req, res, next) => {
   try {
     const { customer, items, couponCode = "", clearCart = false } = req.body || {};
@@ -204,6 +213,7 @@ router.post("/cod", requireAuth, async (req, res, next) => {
   }
 });
 
+// Cancel an early-stage order and restore book stock
 router.post("/:id/cancel", requireAuth, async (req, res, next) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) {
@@ -252,6 +262,7 @@ router.post("/:id/cancel", requireAuth, async (req, res, next) => {
   }
 });
 
+// Submit a post-delivery return request within the eligible return window
 router.post("/:id/return", requireAuth, async (req, res, next) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) {
@@ -317,6 +328,7 @@ router.post("/:id/return", requireAuth, async (req, res, next) => {
   }
 });
 
+// Admin review of a return request (approve, reject, or complete with stock/refund update)
 router.patch("/:id/return", requireAuth, requireRole("admin"), async (req, res, next) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) {
@@ -406,6 +418,7 @@ router.patch("/:id/return", requireAuth, requireRole("admin"), async (req, res, 
   }
 });
 
+// List all orders across the store (admin only)
 router.get("/", requireAuth, requireRole("admin"), async (_req, res, next) => {
   try {
     const orders = await Order.find().sort({ createdAt: -1 }).lean();
@@ -415,6 +428,7 @@ router.get("/", requireAuth, requireRole("admin"), async (_req, res, next) => {
   }
 });
 
+// Update order fulfillment status, record deliveredAt, restore stock on cancel/return, and notify
 router.patch("/:id/status", requireAuth, requireRole("admin"), async (req, res, next) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id) || !VALID_STATUSES.includes(req.body?.status)) {

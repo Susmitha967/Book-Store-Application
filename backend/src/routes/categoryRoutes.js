@@ -1,3 +1,6 @@
+/**
+ * Book category routes: public category listing/detail and admin-only CRUD.
+ */
 import { Router } from "express";
 import AppError from "../utils/AppError.js";
 import Category from "../models/Category.js";
@@ -5,6 +8,7 @@ import { requireAuth, requireRole } from "../middleware/auth.js";
 
 const router = Router();
 
+/** Convert a category display name into a URL-safe kebab-case slug. */
 function toSlug(value) {
   return value
     .trim()
@@ -13,6 +17,7 @@ function toSlug(value) {
     .replace(/^-+|-+$/g, "");
 }
 
+/** Serialize a Category document into the API response format. */
 function formatCategory(cat) {
   return {
     id: cat._id.toString(),
@@ -25,6 +30,7 @@ function formatCategory(cat) {
   };
 }
 
+/** Map duplicate category/slug and validation errors to HTTP responses. */
 function handleCategoryError(error, next) {
   if (error.code === 11000) {
     return next(new AppError("A category with this name or slug already exists.", 409));
@@ -35,6 +41,7 @@ function handleCategoryError(error, next) {
   return next(error);
 }
 
+// List active categories (or all categories when includeInactive=true)
 router.get("/", async (req, res, next) => {
   try {
     const filter = req.query.includeInactive === "true" ? {} : { isActive: true };
@@ -45,6 +52,7 @@ router.get("/", async (req, res, next) => {
   }
 });
 
+// Fetch a single category by ID
 router.get("/:id", async (req, res, next) => {
   try {
     const category = await Category.findById(req.params.id).lean();
@@ -57,6 +65,7 @@ router.get("/:id", async (req, res, next) => {
   }
 });
 
+// Create a new book category (admin only)
 router.post("/", requireAuth, requireRole("admin"), async (req, res, next) => {
   try {
     const { name, slug, description, isActive } = req.body || {};
@@ -80,6 +89,7 @@ router.post("/", requireAuth, requireRole("admin"), async (req, res, next) => {
   }
 });
 
+// Update a book category (admin only)
 router.patch("/:id", requireAuth, requireRole("admin"), async (req, res, next) => {
   try {
     const { name, slug, description, isActive } = req.body || {};
@@ -115,6 +125,7 @@ router.patch("/:id", requireAuth, requireRole("admin"), async (req, res, next) =
   }
 });
 
+// Delete a book category (admin only)
 router.delete("/:id", requireAuth, requireRole("admin"), async (req, res, next) => {
   try {
     const category = await Category.findByIdAndDelete(req.params.id).lean();

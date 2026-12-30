@@ -1,3 +1,6 @@
+/**
+ * Reusable inline SVG icon component (search, bag, book, sparkle).
+ */
 import React from "react";
 
 export default function Icon({ name, size = 20 }) {

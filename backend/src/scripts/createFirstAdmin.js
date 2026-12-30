@@ -1,9 +1,13 @@
+/**
+ * Interactive CLI script to bootstrap the first admin account with hidden password input.
+ */
 import { createInterface } from "node:readline";
 import { stdin, stdout } from "node:process";
 import bcrypt from "bcryptjs";
 import { connectDatabase, disconnectDatabase } from "../config/db.js";
 import User from "../models/User.js";
 
+/** Prompt for a visible line of text input. */
 function ask(prompt) {
   const readline = createInterface({ input: stdin, output: stdout });
   return new Promise((resolve) => {
@@ -14,6 +18,7 @@ function ask(prompt) {
   });
 }
 
+/** Prompt for sensitive input in raw terminal mode without echoing characters. */
 function askHidden(prompt) {
   if (!stdin.isTTY || typeof stdin.setRawMode !== "function") {
     return Promise.reject(new Error("Run this command in an interactive terminal so the password can be entered privately."));
@@ -55,6 +60,7 @@ function askHidden(prompt) {
   });
 }
 
+/** Ensure no admin exists yet, validate inputs, and create the initial admin user. */
 async function createFirstAdmin() {
   if (!stdin.isTTY || typeof stdin.setRawMode !== "function") {
     throw new Error("Run this command in an interactive terminal so the password can be entered privately.");

@@ -1,3 +1,6 @@
+/**
+ * Mongoose schema for tracked user login sessions with TTL auto-expiry and manual revocation.
+ */
 import mongoose from "mongoose";
 
 const sessionSchema = new mongoose.Schema(

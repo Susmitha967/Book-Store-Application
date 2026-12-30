@@ -1,3 +1,6 @@
+/**
+ * Vite React entry point mounting the root App component and global stylesheet.
+ */
 import React from "react";
 import { createRoot } from "react-dom/client";
 import App from "./App.jsx";

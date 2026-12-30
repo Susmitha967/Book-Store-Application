@@ -1,3 +1,7 @@
+/**
+ * Server-side session lifecycle helpers: device labeling, session creation, HTTP-only cookie
+ * management, and single/bulk session revocation.
+ */
 import { createHash, randomBytes } from "node:crypto";
 import jwt from "jsonwebtoken";
 import env from "../config/env.js";
@@ -7,10 +11,12 @@ export const SESSION_SHORT_MS = 24 * 60 * 60 * 1000;
 export const SESSION_LONG_MS = 30 * 24 * 60 * 60 * 1000;
 export const LAST_ACTIVE_THROTTLE_MS = 5 * 60 * 1000;
 
+/** Hash a JWT session identifier (jti) before persisting or querying MongoDB. */
 export function hashSessionId(jti) {
   return createHash("sha256").update(String(jti)).digest("hex");
 }
 
+/** Extract the client IP address from proxy headers or socket metadata. */
 export function getClientIp(req) {
   const forwarded = req.headers?.["x-forwarded-for"];
   if (typeof forwarded === "string" && forwarded.trim()) {
@@ -20,6 +26,7 @@ export function getClientIp(req) {
   return String(raw).replace(/^::ffff:/, "").slice(0, 64);
 }
 
+/** Parse a User-Agent string into a concise "Browser on OS" label. */
 export function parseDeviceLabel(userAgent = "") {
   const ua = String(userAgent);
   if (!ua) return "Web browser";
@@ -42,6 +49,7 @@ export function parseDeviceLabel(userAgent = "") {
   return os ? `${browser} on ${os}` : browser;
 }
 
+/** Clear the primary HTTP-only session cookie on sign-out or invalidation. */
 export function clearSessionCookie(res) {
   res.clearCookie(env.authCookieName, {
     httpOnly: true,
@@ -51,6 +59,7 @@ export function clearSessionCookie(res) {
   });
 }
 
+/** Create a persisted Session record and attach its signed JWT cookie to the response. */
 export async function createSessionAndSetCookie(req, res, user, { remember = false } = {}) {
   const jti = randomBytes(24).toString("hex");
   const ttlMs = remember ? SESSION_LONG_MS : SESSION_SHORT_MS;
@@ -85,6 +94,7 @@ export async function createSessionAndSetCookie(req, res, user, { remember = fal
   return session;
 }
 
+/** Serialize a Session document for the active-sessions UI. */
 export function formatSession(session, currentSessionId) {
   return {
     id: session._id.toString(),
@@ -98,6 +108,7 @@ export function formatSession(session, currentSessionId) {
   };
 }
 
+/** Revoke the session corresponding to the incoming request cookie, if valid. */
 export async function revokeCurrentSession(req) {
   const token = req.cookies?.[env.authCookieName];
   if (!token) return;
@@ -114,6 +125,7 @@ export async function revokeCurrentSession(req) {
   }
 }
 
+/** Revoke all active sessions for a user, optionally preserving the current session. */
 export async function revokeAllUserSessions(userId, { exceptSessionId = null } = {}) {
   const filter = { user: userId, revokedAt: null };
   if (exceptSessionId) {

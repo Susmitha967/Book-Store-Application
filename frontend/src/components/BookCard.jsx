@@ -1,3 +1,6 @@
+/**
+ * Catalog grid card displaying book cover art, metadata, rating, price, wishlist toggle, and add-to-bag action.
+ */
 import React from "react";
 import { formatCurrency } from "../utils/currency.js";
 import BookCoverArt from "./BookCoverArt.jsx";

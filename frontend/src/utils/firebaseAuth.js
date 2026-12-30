@@ -1,3 +1,6 @@
+/**
+ * Firebase Web SDK helper for client-side "Continue with Google" popup authentication.
+ */
 import { getApps, initializeApp } from "firebase/app";
 import { GoogleAuthProvider, getAuth, signInWithPopup } from "firebase/auth";
 
@@ -8,10 +11,12 @@ const firebaseConfig = {
   appId: import.meta.env.VITE_FIREBASE_APP_ID?.trim() || "",
 };
 
+/** Indicates whether required Firebase Web SDK env variables are configured. */
 export const isFirebaseGoogleConfigured = Boolean(
   firebaseConfig.apiKey && firebaseConfig.authDomain && firebaseConfig.projectId
 );
 
+/** Open the Google account chooser popup and return the verified Firebase ID token. */
 export async function signInWithGooglePopup() {
   if (!isFirebaseGoogleConfigured) {
     throw new Error("Add your Firebase web config (VITE_FIREBASE_*) in frontend/.env to enable Google Sign-In.");

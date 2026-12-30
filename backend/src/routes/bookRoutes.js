@@ -1,3 +1,6 @@
+/**
+ * Book catalog routes: search/filter/pagination, recommendations, details, cover upload, and CRUD.
+ */
 import { Router } from "express";
 import fs from "node:fs";
 import path from "node:path";
@@ -60,10 +63,12 @@ const SORT_OPTIONS = {
   title_asc: { title: 1, _id: 1 },
 };
 
+/** Escape special regex characters in user-supplied search/filter strings. */
 function escapeRegex(value) {
   return value.replace(/[.*+?^${}()|[\]\\]/g, "\\$&");
 }
 
+/** Normalize a Book document into the public API response shape. */
 function formatBook({ _id, seller, ...book }) {
   return {
     ...book,
@@ -72,6 +77,7 @@ function formatBook({ _id, seller, ...book }) {
   };
 }
 
+/** Build a MongoDB filter object from search, category, language, price, rating, and date query params. */
 function buildBookQuery(query) {
   const filter = {};
   const keyword = typeof query.q === "string" ? query.q.trim() : typeof query.search === "string" ? query.search.trim() : "";
@@ -126,6 +132,7 @@ function buildBookQuery(query) {
   return filter;
 }
 
+/** Whitelist editable book fields from the request body. */
 function getBookInput(body) {
   if (!body || typeof body !== "object" || Array.isArray(body)) {
     throw new AppError("Book details must be sent as an object.", 400);
@@ -137,6 +144,7 @@ function getBookInput(body) {
   }, {});
 }
 
+/** Map Mongoose duplicate-ISBN and validation errors to HTTP errors. */
 function handleBookError(error, next) {
   if (error.code === 11000) {
     return next(new AppError("A book with this ISBN already exists.", 409));
@@ -147,6 +155,7 @@ function handleBookError(error, next) {
   return next(error);
 }
 
+// List books with keyword search, advanced filters, sorting, and optional pagination
 router.get("/", async (req, res, next) => {
   try {
     const filter = buildBookQuery(req.query);
@@ -185,6 +194,7 @@ router.get("/", async (req, res, next) => {
   }
 });
 
+// Return personalized book recommendations based on orders/wishlist/cart or top-rated books
 router.get("/recommendations", optionalAuth, async (req, res, next) => {
   try {
     const limit = Math.min(24, Math.max(1, Number.parseInt(req.query.limit, 10) || 8));
@@ -266,6 +276,7 @@ router.get("/recommendations", optionalAuth, async (req, res, next) => {
   }
 });
 
+// Fetch full details for a single book
 router.get("/:id", async (req, res, next) => {
   try {
     const book = await Book.findById(req.params.id).lean();
@@ -278,6 +289,7 @@ router.get("/:id", async (req, res, next) => {
   }
 });
 
+// Upload a book cover image file (seller/admin) and return its static URL
 router.post(
   "/upload-cover",
   requireAuth,
@@ -298,6 +310,7 @@ router.post(
   }
 );
 
+// Create a new book listing (seller owns its books; admin can create unowned/store books)
 router.post("/", requireAuth, requireRole("seller", "admin"), async (req, res, next) => {
   try {
     const input = getBookInput(req.body);
@@ -313,6 +326,7 @@ router.post("/", requireAuth, requireRole("seller", "admin"), async (req, res, n
   }
 });
 
+// Update an existing book (sellers restricted to their own books)
 router.patch("/:id", requireAuth, requireRole("seller", "admin"), async (req, res, next) => {
   try {
     const filter = { _id: req.params.id };
@@ -332,6 +346,7 @@ router.patch("/:id", requireAuth, requireRole("seller", "admin"), async (req, re
   }
 });
 
+// Delete a book (sellers restricted to their own books)
 router.delete("/:id", requireAuth, requireRole("seller", "admin"), async (req, res, next) => {
   try {
     const filter = { _id: req.params.id };

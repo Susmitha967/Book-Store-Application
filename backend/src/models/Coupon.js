@@ -1,3 +1,6 @@
+/**
+ * Mongoose schema for promotional discount coupons (percentage/flat, min order, expiry, usage limits).
+ */
 import mongoose from "mongoose";
 
 const couponSchema = new mongoose.Schema(

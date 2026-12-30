@@ -1,3 +1,7 @@
+/**
+ * Online payment routes for Razorpay and Stripe: public config, order/session creation,
+ * client return verification, and signed webhook handlers with idempotent order fulfillment.
+ */
 import { createHmac, timingSafeEqual } from "node:crypto";
 import { Router } from "express";
 import env from "../config/env.js";
@@ -16,11 +20,13 @@ import { sendOrderNotificationEmail } from "../utils/mailer.js";
 const router = Router();
 const STRIPE_TOLERANCE_SECONDS = 300;
 
+/** Constant-time comparison for hexadecimal HMAC signatures. */
 function safeCompareHex(a, b) {
   if (typeof a !== "string" || typeof b !== "string" || a.length !== b.length) return false;
   return timingSafeEqual(Buffer.from(a, "utf8"), Buffer.from(b, "utf8"));
 }
 
+/** Resolve the allowed frontend base URL for Stripe success/cancel redirects. */
 function getPrimaryClientUrl(req) {
   const configured = env.clientUrl
     .split(",")
@@ -33,6 +39,7 @@ function getPrimaryClientUrl(req) {
   return configured[0] || "http://localhost:5173";
 }
 
+/** Normalize cart item objects into { id, quantity } entries for PendingPayment. */
 function normalizePendingItems(items) {
   return items.map((item) => ({
     id: String(item?.id || item?.bookId).trim(),
@@ -40,6 +47,7 @@ function normalizePendingItems(items) {
   }));
 }
 
+/** Verify Stripe's timestamped HMAC-SHA256 webhook signature header. */
 function verifyStripeWebhookSignature(rawBody, signatureHeader, webhookSecret) {
   if (typeof signatureHeader !== "string" || !rawBody || !webhookSecret) return false;
   const parts = signatureHeader.split(",").map((part) => part.trim());
@@ -67,6 +75,7 @@ function verifyStripeWebhookSignature(rawBody, signatureHeader, webhookSecret) {
   return signatures.some((sig) => safeCompareHex(expected, sig));
 }
 
+/** Create an in-app payment notification and send a confirmation/failure email. */
 async function notifyPaymentEvent(order, { title, message, subject, text }) {
   Notification.create({
     user: order.customer,
@@ -83,6 +92,7 @@ async function notifyPaymentEvent(order, { title, message, subject, text }) {
   }).catch(() => {});
 }
 
+/** Fulfill a PendingPayment idempotently by creating the Order or returning an existing one. */
 async function fulfillPendingPayment({ pending, paymentId, fallbackBody = {} }) {
   const providerField = pending.provider === "stripe" ? "stripeSessionId" : "razorpayOrderId";
   const existingOrder = await Order.findOne({ [providerField]: pending.providerOrderId }).lean();
@@ -125,6 +135,7 @@ async function fulfillPendingPayment({ pending, paymentId, fallbackBody = {} }) 
   return result;
 }
 
+// Expose available payment methods and public keys/modes to the frontend checkout UI
 router.get("/config", (_req, res) => {
   const razorpayConfigured = Boolean(env.razorpayKeyId && env.razorpayKeySecret);
   const stripeConfigured = Boolean(env.stripeSecretKey);
@@ -163,6 +174,7 @@ router.get("/config", (_req, res) => {
 
 // ==================== RAZORPAY ====================
 
+// Create a Razorpay order and store a PendingPayment record before opening Razorpay Checkout
 router.post("/razorpay/order", requireAuth, async (req, res, next) => {
   try {
     if (!env.razorpayKeyId || !env.razorpayKeySecret) {
@@ -243,6 +255,7 @@ router.post("/razorpay/order", requireAuth, async (req, res, next) => {
   }
 });
 
+// Verify Razorpay HMAC signature and payment capture status, then create the paid Order
 router.post("/razorpay/verify", requireAuth, async (req, res, next) => {
   try {
     if (!env.razorpayKeyId || !env.razorpayKeySecret) {
@@ -355,6 +368,7 @@ router.post("/razorpay/verify", requireAuth, async (req, res, next) => {
   }
 });
 
+// Handle signed Razorpay webhooks (payment.captured / payment.failed)
 router.post("/razorpay/webhook", async (req, res, next) => {
   try {
     const signature = req.headers["x-razorpay-signature"];
@@ -431,6 +445,7 @@ router.post("/razorpay/webhook", async (req, res, next) => {
 
 // ==================== STRIPE ====================
 
+// Create a Stripe Checkout Session and store a PendingPayment record
 router.post("/stripe/session", requireAuth, async (req, res, next) => {
   try {
     if (!env.stripeSecretKey) {
@@ -529,6 +544,7 @@ router.post("/stripe/session", requireAuth, async (req, res, next) => {
   }
 });
 
+// Verify a completed Stripe Checkout Session on redirect return and fulfill the Order
 router.post("/stripe/verify", requireAuth, async (req, res, next) => {
   try {
     if (!env.stripeSecretKey) {
@@ -601,6 +617,7 @@ router.post("/stripe/verify", requireAuth, async (req, res, next) => {
   }
 });
 
+// Handle signed Stripe webhooks (checkout.session.completed / checkout.session.expired)
 router.post("/stripe/webhook", async (req, res, next) => {
   try {
     const signatureHeader = req.headers["stripe-signature"];

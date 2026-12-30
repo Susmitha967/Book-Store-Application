@@ -1,3 +1,6 @@
+/**
+ * Admin dashboard operations: low-stock inventory alerts, payment ledger, and sales analytics.
+ */
 import { Router } from "express";
 import Book from "../models/Book.js";
 import Order from "../models/Order.js";
@@ -6,6 +9,7 @@ import { requireAuth, requireRole } from "../middleware/auth.js";
 const router = Router();
 router.use(requireAuth, requireRole("admin"));
 
+// List books at or below a configurable stock threshold
 router.get("/inventory/low-stock", async (req, res, next) => {
   try {
     const threshold = Math.max(0, Number.parseInt(req.query.threshold, 10) || 10);
@@ -27,6 +31,7 @@ router.get("/inventory/low-stock", async (req, res, next) => {
   }
 });
 
+// List payment records extracted from orders with optional status/method filters
 router.get("/payments", async (req, res, next) => {
   try {
     const filter = {};
@@ -64,6 +69,7 @@ router.get("/payments", async (req, res, next) => {
   }
 });
 
+// Aggregate revenue, order counts by status, top-selling books, and daily sales trends
 router.get("/analytics", async (req, res, next) => {
   try {
     const now = new Date();

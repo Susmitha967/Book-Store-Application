@@ -1,3 +1,6 @@
+/**
+ * Promotional coupon routes: public validation with discount calculation and admin CRUD.
+ */
 import { Router } from "express";
 import mongoose from "mongoose";
 import AppError from "../utils/AppError.js";
@@ -7,6 +10,7 @@ import { calculateCouponDiscount, validateCouponForSubtotal } from "../utils/che
 
 const router = Router();
 
+/** Serialize a Coupon document into the public API response shape. */
 function couponResponse(coupon) {
   return {
     id: coupon._id.toString(),
@@ -23,6 +27,7 @@ function couponResponse(coupon) {
   };
 }
 
+// Validate a coupon code against active status, expiry, usage limit, and optional subtotal
 router.post("/validate", async (req, res, next) => {
   try {
     const code = typeof req.body?.code === "string" ? req.body.code.trim().toUpperCase() : "";
@@ -58,6 +63,7 @@ router.post("/validate", async (req, res, next) => {
 
 router.use(requireAuth, requireRole("admin"));
 
+// List all coupons (admin only)
 router.get("/", async (_req, res, next) => {
   try {
     const coupons = await Coupon.find().sort({ createdAt: -1 }).lean();
@@ -67,6 +73,7 @@ router.get("/", async (_req, res, next) => {
   }
 });
 
+// Create a percentage or flat-amount coupon (admin only)
 router.post("/", async (req, res, next) => {
   try {
     const {
@@ -110,6 +117,7 @@ router.post("/", async (req, res, next) => {
   }
 });
 
+// Activate or deactivate an existing coupon (admin only)
 router.patch("/:id", async (req, res, next) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id) || typeof req.body?.active !== "boolean") {

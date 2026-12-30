@@ -1,3 +1,6 @@
+/**
+ * Persistent per-user shopping cart routes with live stock validation.
+ */
 import { Router } from "express";
 import mongoose from "mongoose";
 import AppError from "../utils/AppError.js";
@@ -8,6 +11,7 @@ import { requireAuth } from "../middleware/auth.js";
 const router = Router();
 router.use(requireAuth);
 
+/** Populate the user's cart items and compute line totals, subtotal, and item count. */
 export async function formatCartResponse(userId) {
   const user = await User.findById(userId)
     .select("cart")
@@ -42,6 +46,7 @@ export async function formatCartResponse(userId) {
   return { items, subtotal, itemCount: items.reduce((sum, item) => sum + item.quantity, 0) };
 }
 
+// Fetch the signed-in user's shopping cart
 router.get("/", async (req, res, next) => {
   try {
     const cart = await formatCartResponse(req.user.id);
@@ -51,6 +56,7 @@ router.get("/", async (req, res, next) => {
   }
 });
 
+// Add a book to the cart or increment its quantity with stock enforcement
 router.post("/items", async (req, res, next) => {
   try {
     const { bookId, quantity = 1 } = req.body || {};
@@ -91,6 +97,7 @@ router.post("/items", async (req, res, next) => {
   }
 });
 
+// Update item quantity in the cart (quantity 0 removes the item)
 router.patch("/items/:bookId", async (req, res, next) => {
   try {
     const { bookId } = req.params;
@@ -130,6 +137,7 @@ router.patch("/items/:bookId", async (req, res, next) => {
   }
 });
 
+// Remove a specific book from the cart
 router.delete("/items/:bookId", async (req, res, next) => {
   try {
     const { bookId } = req.params;
@@ -145,6 +153,7 @@ router.delete("/items/:bookId", async (req, res, next) => {
   }
 });
 
+// Clear all items from the cart
 router.delete("/", async (req, res, next) => {
   try {
     await User.findByIdAndUpdate(req.user.id, { $set: { cart: [] } });

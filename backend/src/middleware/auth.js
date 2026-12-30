@@ -1,3 +1,6 @@
+/**
+ * Authentication and Role-Based Access Control (RBAC) middleware backed by DB-tracked sessions.
+ */
 import jwt from "jsonwebtoken";
 import env from "../config/env.js";
 import AppError from "../utils/AppError.js";
@@ -9,6 +12,7 @@ import {
   LAST_ACTIVE_THROTTLE_MS,
 } from "../utils/sessionHelper.js";
 
+/** Verify JWT signature and confirm the backing Session record is active and not revoked. */
 async function resolveActiveSession(token) {
   const payload = jwt.verify(token, env.jwtSecret);
   if (typeof payload !== "object" || typeof payload.sub !== "string" || typeof payload.jti !== "string") {
@@ -32,6 +36,7 @@ async function resolveActiveSession(token) {
   return { payload, session };
 }
 
+/** Require a valid, non-revoked session cookie; sets req.user and req.sessionId. */
 export async function requireAuth(req, res, next) {
   const token = req.cookies?.[env.authCookieName];
   if (!token) {
@@ -82,6 +87,7 @@ export async function requireAuth(req, res, next) {
   }
 }
 
+/** Populate req.user when a valid session exists, but allow anonymous requests through. */
 export async function optionalAuth(req, _res, next) {
   const token = req.cookies?.[env.authCookieName];
   if (!token) return next();
@@ -109,6 +115,7 @@ export async function optionalAuth(req, _res, next) {
   return next();
 }
 
+/** Restrict route access to users whose role matches one of the allowed roles. */
 export function requireRole(...roles) {
   return (req, _res, next) => {
     if (!req.user || !roles.includes(req.user.role)) {

@@ -1,3 +1,6 @@
+/**
+ * One-time CLI migration script converting unmarked USD book prices to INR.
+ */
 import { connectDatabase, disconnectDatabase } from "../config/db.js";
 import Book from "../models/Book.js";
 

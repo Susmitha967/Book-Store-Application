@@ -21,8 +21,13 @@ import paymentRoutes from "./routes/paymentRoutes.js";
 import adminRoutes from "./routes/adminRoutes.js";
 import { errorHandler, notFound } from "./middleware/errorHandler.js";
 
+/**
+ * Express application setup: security headers, CORS, body parsing (with rawBody capture for webhooks),
+ * static uploads serving, API route mounting, and centralized error handling.
+ */
 const app = express();
 
+// Build list of allowed frontend origins from CLIENT_URL plus local Vite defaults in development
 const allowedOrigins = env.clientUrl
   .split(",")
   .map((origin) => origin.trim())
@@ -36,6 +41,7 @@ if (env.nodeEnv === "development") {
   }
 }
 
+// Security headers and credentialed CORS middleware
 app.use(helmet());
 app.use(
   cors({
@@ -48,6 +54,7 @@ app.use(
     credentials: true,
   })
 );
+// Parse JSON while retaining req.rawBody for Razorpay/Stripe webhook signature verification
 app.use(
   express.json({
     verify: (req, _res, buf) => {
@@ -62,8 +69,10 @@ if (env.nodeEnv === "development") {
   app.use(morgan("dev"));
 }
 
+// Serve uploaded book cover images
 app.use("/uploads", express.static(path.resolve("uploads")));
 
+// Mount feature API routers
 app.use("/api", healthRoutes);
 app.use("/api/auth", authRoutes);
 app.use("/api/books", bookRoutes);
@@ -79,6 +88,7 @@ app.use("/api/cart", cartRoutes);
 app.use("/api/payments", paymentRoutes);
 app.use("/api/admin", adminRoutes);
 
+// Fallthrough 404 and centralized error formatter
 app.use(notFound);
 app.use(errorHandler);
 

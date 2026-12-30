@@ -1,3 +1,6 @@
+/**
+ * Authentication, Google Sign-In, password recovery, profile/address management, and session routes.
+ */
 import { Router } from "express";
 import { createHash, randomBytes } from "node:crypto";
 import mongoose from "mongoose";
@@ -22,6 +25,7 @@ const router = Router();
 const passwordMinLength = 8;
 const resetTokenTtlMs = 15 * 60 * 1000;
 
+/** Validate password length (8+ chars, <= 72 UTF-8 bytes for bcrypt). */
 function isValidPassword(password) {
   return (
     typeof password === "string" &&
@@ -30,10 +34,12 @@ function isValidPassword(password) {
   );
 }
 
+/** Hash a password reset token with SHA-256 before database storage/lookup. */
 function hashResetToken(token) {
   return createHash("sha256").update(token).digest("hex");
 }
 
+/** Format an embedded shipping address subdocument for API responses. */
 function formatAddress(addr) {
   return {
     id: addr._id.toString(),
@@ -49,6 +55,7 @@ function formatAddress(addr) {
   };
 }
 
+/** Serialize public user identity fields for auth responses. */
 function userResponse(user) {
   return {
     id: user._id.toString(),
@@ -59,6 +66,7 @@ function userResponse(user) {
   };
 }
 
+/** Translate Mongoose duplicate-email and validation errors into HTTP errors. */
 function handleUserError(error, next) {
   if (error.code === 11000) {
     return next(new AppError("An account with this email already exists.", 409));
@@ -69,6 +77,7 @@ function handleUserError(error, next) {
   return next(error);
 }
 
+// Register a new customer account, create session cookie, and send welcome notification
 router.post("/signup", async (req, res, next) => {
   try {
     const { name, email, password } = req.body || {};
@@ -117,6 +126,7 @@ router.post("/signup", async (req, res, next) => {
   }
 });
 
+// Authenticate an existing user with email/password and start a tracked session
 router.post("/login", async (req, res, next) => {
   try {
     const { email, password, remember } = req.body || {};
@@ -151,6 +161,7 @@ router.post("/login", async (req, res, next) => {
   }
 });
 
+// Verify Firebase Google ID token, create/link customer account, and issue session cookie
 router.post("/google", async (req, res, next) => {
   try {
     const { idToken } = req.body || {};
@@ -212,6 +223,7 @@ router.post("/google", async (req, res, next) => {
   }
 });
 
+// Return the currently signed-in user and active session metadata
 router.get("/me", requireAuth, (req, res) => {
   res.status(200).json({
     success: true,
@@ -222,6 +234,7 @@ router.get("/me", requireAuth, (req, res) => {
   });
 });
 
+// Update the signed-in user's name, email, and phone number
 router.patch("/me", requireAuth, async (req, res, next) => {
   try {
     const { name, email, phone } = req.body || {};
@@ -269,6 +282,7 @@ router.patch("/me", requireAuth, async (req, res, next) => {
   }
 });
 
+// Change local account password and revoke all other active sessions
 router.patch("/password", requireAuth, async (req, res, next) => {
   try {
     const { currentPassword, newPassword } = req.body || {};
@@ -315,6 +329,7 @@ router.patch("/password", requireAuth, async (req, res, next) => {
   }
 });
 
+// Generate a 15-minute password reset token and email reset link via Google webhook/SMTP
 router.post("/forgot-password", async (req, res, next) => {
   try {
     const { email } = req.body || {};
@@ -359,6 +374,7 @@ router.post("/forgot-password", async (req, res, next) => {
   }
 });
 
+// Verify reset token, update password hash, revoke old sessions, and sign the user in
 router.post("/reset-password", async (req, res, next) => {
   try {
     const { token, password } = req.body || {};
@@ -398,6 +414,7 @@ router.post("/reset-password", async (req, res, next) => {
   }
 });
 
+// List the user's saved shipping addresses
 router.get("/addresses", requireAuth, async (req, res, next) => {
   try {
     const user = await User.findById(req.user.id).select("addresses").lean();
@@ -413,6 +430,7 @@ router.get("/addresses", requireAuth, async (req, res, next) => {
   }
 });
 
+// Add a new saved shipping address (automatically default if first or requested)
 router.post("/addresses", requireAuth, async (req, res, next) => {
   try {
     const { label, fullName, phone, street, city, state, postalCode, country, isDefault } = req.body || {};
@@ -450,6 +468,7 @@ router.post("/addresses", requireAuth, async (req, res, next) => {
   }
 });
 
+// Edit an existing saved shipping address or promote it to default
 router.patch("/addresses/:addressId", requireAuth, async (req, res, next) => {
   try {
     const user = await User.findById(req.user.id);
@@ -485,6 +504,7 @@ router.patch("/addresses/:addressId", requireAuth, async (req, res, next) => {
   }
 });
 
+// Delete a saved shipping address (reassigning default if needed)
 router.delete("/addresses/:addressId", requireAuth, async (req, res, next) => {
   try {
     const user = await User.findById(req.user.id);
@@ -513,6 +533,7 @@ router.delete("/addresses/:addressId", requireAuth, async (req, res, next) => {
   }
 });
 
+// Rotate the current session into a fresh Session document and JWT cookie
 router.post("/refresh", requireAuth, async (req, res, next) => {
   try {
     const user = await User.findById(req.user.id);
@@ -538,6 +559,7 @@ router.post("/refresh", requireAuth, async (req, res, next) => {
   }
 });
 
+// List all active (non-revoked, unexpired) sessions for the signed-in user
 router.get("/sessions", requireAuth, async (req, res, next) => {
   try {
     const sessions = await Session.find({
@@ -557,6 +579,7 @@ router.get("/sessions", requireAuth, async (req, res, next) => {
   }
 });
 
+// Sign out all other devices while keeping the current session active
 router.post("/sessions/revoke-others", requireAuth, async (req, res, next) => {
   try {
     const revokedCount = await revokeAllUserSessions(req.user.id, { exceptSessionId: req.sessionId });
@@ -570,6 +593,7 @@ router.post("/sessions/revoke-others", requireAuth, async (req, res, next) => {
   }
 });
 
+// Sign out all devices including the current session
 router.post("/sessions/revoke-all", requireAuth, async (req, res, next) => {
   try {
     const revokedCount = await revokeAllUserSessions(req.user.id);
@@ -584,6 +608,7 @@ router.post("/sessions/revoke-all", requireAuth, async (req, res, next) => {
   }
 });
 
+// Revoke a specific session by ID
 router.delete("/sessions/:sessionId", requireAuth, async (req, res, next) => {
   try {
     if (!mongoose.isValidObjectId(req.params.sessionId)) {
@@ -614,6 +639,7 @@ router.delete("/sessions/:sessionId", requireAuth, async (req, res, next) => {
   }
 });
 
+// Revoke the current session and clear the HTTP-only auth cookie
 router.post("/logout", async (req, res) => {
   await revokeCurrentSession(req);
   clearSessionCookie(res);

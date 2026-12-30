@@ -1,8 +1,13 @@
+/**
+ * Email delivery helper supporting Google Apps Script webhook, SMTP (Nodemailer),
+ * and non-production console previews when no provider is configured.
+ */
 import nodemailer from "nodemailer";
 import env from "../config/env.js";
 
 let transporter = null;
 
+/** Lazily create and cache the Nodemailer SMTP transporter when credentials exist. */
 function getTransporter() {
   if (transporter) return transporter;
   if (!env.smtpHost || !env.smtpUser || !env.smtpPass) {
@@ -20,6 +25,7 @@ function getTransporter() {
   return transporter;
 }
 
+/** Forward an email payload to the configured Google Apps Script Web App webhook. */
 async function sendViaGoogleWebhook({ to, subject, text, html, meta = {} }) {
   const response = await fetch(env.googleEmailWebhookUrl, {
     method: "POST",
@@ -42,6 +48,7 @@ async function sendViaGoogleWebhook({ to, subject, text, html, meta = {} }) {
   return { sent: true, provider: "google-webhook" };
 }
 
+/** Send an email via Google webhook first, falling back to SMTP or dev preview. */
 export async function sendEmail({ to, subject, text, html, meta }) {
   if (!to) return { sent: false, reason: "missing-recipient" };
 
@@ -77,6 +84,7 @@ export async function sendEmail({ to, subject, text, html, meta }) {
   }
 }
 
+/** Wrapper for transactional order and payment notification emails. */
 export async function sendOrderNotificationEmail(payload) {
   return sendEmail(payload);
 }

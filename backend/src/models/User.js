@@ -1,5 +1,9 @@
+/**
+ * Mongoose schema for user accounts, roles, saved addresses, cart, wishlist, and seller applications.
+ */
 import mongoose from "mongoose";
 
+// Embedded seller onboarding application submitted by a customer
 const sellerApplicationSchema = new mongoose.Schema(
   {
     shopName: { type: String, required: true, trim: true, maxlength: 100 },
@@ -12,6 +16,7 @@ const sellerApplicationSchema = new mongoose.Schema(
   { _id: false }
 );
 
+// Embedded saved shipping address for checkout
 const addressSchema = new mongoose.Schema(
   {
     label: { type: String, trim: true, maxlength: 40, default: "Home" },
@@ -27,6 +32,7 @@ const addressSchema = new mongoose.Schema(
   { _id: true }
 );
 
+// Embedded persistent shopping cart line item
 const cartItemSchema = new mongoose.Schema(
   {
     book: { type: mongoose.Schema.Types.ObjectId, ref: "Book", required: true },

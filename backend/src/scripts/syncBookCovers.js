@@ -1,3 +1,6 @@
+/**
+ * CLI maintenance script syncing verified Open Library cover IDs and corrected ISBNs.
+ */
 import { connectDatabase, disconnectDatabase } from "../config/db.js";
 import Book from "../models/Book.js";
 

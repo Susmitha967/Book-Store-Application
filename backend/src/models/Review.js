@@ -1,3 +1,6 @@
+/**
+ * Mongoose schema for customer book ratings and reviews (unique per user and book).
+ */
 import mongoose from "mongoose";
 
 const reviewSchema = new mongoose.Schema(

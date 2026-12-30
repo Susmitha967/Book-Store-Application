@@ -1,3 +1,6 @@
+/**
+ * In-app user notification feed routes (list recent, mark single/all as read).
+ */
 import { Router } from "express";
 import mongoose from "mongoose";
 import AppError from "../utils/AppError.js";
@@ -7,6 +10,7 @@ import { requireAuth } from "../middleware/auth.js";
 const router = Router();
 router.use(requireAuth);
 
+// List up to 50 most recent notifications for the signed-in user
 router.get("/mine", async (req, res, next) => {
   try {
     const notifications = await Notification.find({ user: req.user.id }).sort({ createdAt: -1 }).limit(50).lean();
@@ -26,6 +30,7 @@ router.get("/mine", async (req, res, next) => {
   }
 });
 
+// Mark all unread notifications as read
 router.patch("/read-all", async (req, res, next) => {
   try {
     await Notification.updateMany({ user: req.user.id, readAt: null }, { $set: { readAt: new Date() } });
@@ -35,6 +40,7 @@ router.patch("/read-all", async (req, res, next) => {
   }
 });
 
+// Mark a single notification as read
 router.patch("/:id/read", async (req, res, next) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) {

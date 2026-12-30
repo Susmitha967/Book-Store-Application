@@ -1,3 +1,6 @@
+/**
+ * Book cover renderer: loads Open Library cover images by coverId or ISBN with a styled typographic fallback.
+ */
 import React, { useState } from "react";
 
 export default function BookCoverArt({ book }) {

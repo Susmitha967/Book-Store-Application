@@ -1,3 +1,6 @@
+/**
+ * Book ratings and reviews routes with verified-purchase detection and average rating sync.
+ */
 import { Router } from "express";
 import mongoose from "mongoose";
 import AppError from "../utils/AppError.js";
@@ -8,6 +11,7 @@ import { requireAuth } from "../middleware/auth.js";
 
 const router = Router();
 
+/** Recompute and persist a book's rounded average rating from all its reviews. */
 async function recalculateBookRating(bookId) {
   const stats = await Review.aggregate([
     { $match: { book: new mongoose.Types.ObjectId(bookId) } },
@@ -20,6 +24,7 @@ async function recalculateBookRating(bookId) {
   }
 }
 
+/** Serialize a Review document into the public API response shape. */
 function formatReview(review) {
   return {
     id: review._id.toString(),
@@ -33,6 +38,7 @@ function formatReview(review) {
   };
 }
 
+// List reviews for a given bookId
 router.get("/", async (req, res, next) => {
   try {
     const { bookId } = req.query;
@@ -49,6 +55,7 @@ router.get("/", async (req, res, next) => {
   }
 });
 
+// Create or update the signed-in customer's review for a book and recalculate its rating
 router.post("/", requireAuth, async (req, res, next) => {
   try {
     const { bookId, rating, body } = req.body || {};
@@ -99,6 +106,7 @@ router.post("/", requireAuth, async (req, res, next) => {
   }
 });
 
+// Edit an existing review (owner or admin) and recalculate the book's rating
 router.patch("/:id", requireAuth, async (req, res, next) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) {
@@ -137,6 +145,7 @@ router.patch("/:id", requireAuth, async (req, res, next) => {
   }
 });
 
+// Delete a review (owner or admin) and recalculate the book's rating
 router.delete("/:id", requireAuth, async (req, res, next) => {
   try {
     if (!mongoose.isValidObjectId(req.params.id)) {
