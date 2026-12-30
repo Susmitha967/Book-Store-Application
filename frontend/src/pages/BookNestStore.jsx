@@ -525,20 +525,6 @@ function CheckoutDrawer({
               </span>
               <span className="payment-badge cod-badge">COD</span>
             </label>
-            <label className="payment-option">
-              <input
-                type="radio"
-                name="paymentMethod"
-                value="razorpay"
-                checked={paymentMethod === "razorpay"}
-                onChange={() => setPaymentMethod("razorpay")}
-              />
-              <span className="payment-option-copy">
-                <strong>Pay online (Razorpay)</strong>
-                <span>UPI, cards, netbanking &amp; wallets</span>
-              </span>
-              <span className="payment-badge">Razorpay</span>
-            </label>
           </fieldset>
 
           <div className="delivery-perk-box">
