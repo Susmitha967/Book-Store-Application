@@ -1914,7 +1914,7 @@ function Dashboard({ role, user, inventory, onSaveBook, onDeleteBook, onBack, on
   );
 }
 
-const API_BASE_URL = import.meta.env.VITE_API_BASE_URL || "http://localhost:5000";
+const API_BASE_URL = (import.meta.env.VITE_API_BASE_URL || "http://localhost:5000").replace(/\/+$/, "");
 const GUEST_CART_STORAGE_KEY = "booknest_guest_cart";
 
 let unauthorizedHandler = null;

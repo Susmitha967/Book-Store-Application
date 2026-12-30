@@ -49,14 +49,22 @@ export function parseDeviceLabel(userAgent = "") {
   return os ? `${browser} on ${os}` : browser;
 }
 
+/** Build consistent cookie attributes for both setting and clearing session cookies. */
+export function getSessionCookieOptions({ remember = false } = {}) {
+  const sameSite = env.cookieSameSite;
+  const secure = sameSite === "none" ? true : env.cookieSecure;
+  return {
+    httpOnly: true,
+    secure,
+    sameSite,
+    ...(remember ? { maxAge: SESSION_LONG_MS } : {}),
+    path: "/",
+  };
+}
+
 /** Clear the primary HTTP-only session cookie on sign-out or invalidation. */
 export function clearSessionCookie(res) {
-  res.clearCookie(env.authCookieName, {
-    httpOnly: true,
-    secure: env.nodeEnv === "production",
-    sameSite: "lax",
-    path: "/",
-  });
+  res.clearCookie(env.authCookieName, getSessionCookieOptions());
 }
 
 /** Create a persisted Session record and attach its signed JWT cookie to the response. */
@@ -83,13 +91,7 @@ export async function createSessionAndSetCookie(req, res, user, { remember = fal
     { expiresIn: remember ? "30d" : "1d" }
   );
 
-  res.cookie(env.authCookieName, token, {
-    httpOnly: true,
-    secure: env.nodeEnv === "production",
-    sameSite: "lax",
-    ...(remember ? { maxAge: SESSION_LONG_MS } : {}),
-    path: "/",
-  });
+  res.cookie(env.authCookieName, token, getSessionCookieOptions({ remember }));
 
   return session;
 }

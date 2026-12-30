@@ -27,10 +27,13 @@ import { errorHandler, notFound } from "./middleware/errorHandler.js";
  */
 const app = express();
 
+// Trust reverse proxy headers (Render, Railway, Fly, Nginx) for HTTPS cookies and client IP detection
+app.set("trust proxy", 1);
+
 // Build list of allowed frontend origins from CLIENT_URL plus local Vite defaults in development
 const allowedOrigins = env.clientUrl
   .split(",")
-  .map((origin) => origin.trim())
+  .map((origin) => origin.trim().replace(/\/+$/, ""))
   .filter(Boolean);
 
 if (env.nodeEnv === "development") {
@@ -46,7 +49,8 @@ app.use(helmet());
 app.use(
   cors({
     origin(origin, callback) {
-      if (!origin || allowedOrigins.includes(origin)) {
+      const normalizedOrigin = origin ? origin.replace(/\/+$/, "") : "";
+      if (!normalizedOrigin || allowedOrigins.includes(normalizedOrigin)) {
         return callback(null, true);
       }
       return callback(null, false);

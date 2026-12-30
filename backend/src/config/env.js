@@ -7,6 +7,21 @@ import { randomBytes } from "node:crypto";
 dotenv.config();
 
 const nodeEnv = process.env.NODE_ENV || "development";
+const rawSameSite = process.env.COOKIE_SAME_SITE?.trim().toLowerCase() || "";
+const cookieSameSite = ["lax", "strict", "none"].includes(rawSameSite)
+  ? rawSameSite
+  : nodeEnv === "production"
+    ? "none"
+    : "lax";
+const rawCookieSecure = process.env.COOKIE_SECURE?.trim().toLowerCase();
+const cookieSecure =
+  cookieSameSite === "none"
+    ? true
+    : rawCookieSecure === "true"
+      ? true
+      : rawCookieSecure === "false"
+        ? false
+        : nodeEnv === "production";
 
 // Warn in development when JWT_SECRET is omitted so ephemeral sessions are understood
 const jwtSecretFromEnv = process.env.JWT_SECRET?.trim() || "";
@@ -22,6 +37,8 @@ const env = {
   jwtSecret: jwtSecretFromEnv || (nodeEnv === "development" ? randomBytes(32).toString("hex") : ""),
   authCookieName: "booknest_session",
   refreshCookieName: "booknest_refresh",
+  cookieSameSite,
+  cookieSecure,
   accessTokenTtl: process.env.ACCESS_TOKEN_TTL?.trim() || "1h",
   refreshTokenTtl: process.env.REFRESH_TOKEN_TTL?.trim() || "7d",
   razorpayKeyId: process.env.RAZORPAY_KEY_ID?.trim() || "",

@@ -17,10 +17,12 @@ export function hashSessionToken(token) {
 }
 
 function cookieOptions(maxAge) {
+  const sameSite = env.cookieSameSite;
+  const secure = sameSite === "none" ? true : env.cookieSecure;
   return {
     httpOnly: true,
-    secure: env.nodeEnv === "production",
-    sameSite: "lax",
+    secure,
+    sameSite,
     ...(maxAge ? { maxAge } : {}),
     path: "/",
   };
