@@ -18,7 +18,7 @@ import {
   revokeAllUserSessions,
   revokeCurrentSession,
 } from "../utils/sessionHelper.js";
-import { sendEmail } from "../utils/mailer.js";
+import { isEmailConfigured, sendEmail } from "../utils/mailer.js";
 import { verifyFirebaseIdToken } from "../utils/firebaseAdmin.js";
 
 const router = Router();
@@ -223,6 +223,64 @@ router.post("/google", async (req, res, next) => {
   }
 });
 
+// Complete login after a Firebase Email/Password reset by verifying the Firebase ID token and syncing MongoDB passwordHash
+router.post("/firebase-password-login", async (req, res, next) => {
+  try {
+    const { idToken, password, remember } = req.body || {};
+    if (typeof idToken !== "string" || !idToken.trim() || !isValidPassword(password)) {
+      return next(
+        new AppError("Provide a valid Firebase ID token and password (8 to 72 UTF-8 bytes).", 400)
+      );
+    }
+
+    const decoded = await verifyFirebaseIdToken(idToken.trim());
+    const email = typeof decoded.email === "string" ? decoded.email.trim().toLowerCase() : "";
+    const provider = decoded.firebase?.sign_in_provider || "";
+
+    if (!email) {
+      return next(new AppError("Firebase account did not provide an email address.", 400));
+    }
+    if (provider !== "password") {
+      return next(new AppError("Invalid Firebase sign-in provider for password login.", 400));
+    }
+    // Require verified email ownership (Firebase marks email_verified=true after password reset links).
+    if (decoded.email_verified !== true) {
+      return next(
+        new AppError("Please complete the password reset link sent to your email first.", 403)
+      );
+    }
+
+    const user = await User.findOne({ email }).select("+passwordHash");
+    if (!user) {
+      return next(new AppError("Email or password is incorrect.", 401));
+    }
+    if (!user.passwordHash) {
+      return next(new AppError("This account uses Google Sign-In. Please continue with Google.", 400));
+    }
+    if (user.isActive === false) {
+      return next(new AppError("Your account has been deactivated. Contact support.", 403));
+    }
+
+    user.passwordHash = await bcrypt.hash(password, 12);
+    user.passwordResetTokenHash = undefined;
+    user.passwordResetExpiresAt = undefined;
+    user.sessions = [];
+    await user.save();
+    await revokeAllUserSessions(user._id);
+
+    const session = await createSessionAndSetCookie(req, res, user, { remember: remember === true });
+    res.status(200).json({
+      success: true,
+      data: {
+        user: userResponse(user),
+        session: formatSession(session, session._id.toString()),
+      },
+    });
+  } catch (error) {
+    next(error);
+  }
+});
+
 // Return the currently signed-in user and active session metadata
 router.get("/me", requireAuth, (req, res) => {
   res.status(200).json({
@@ -337,6 +395,15 @@ router.post("/forgot-password", async (req, res, next) => {
       return next(new AppError("Enter a valid email address.", 400));
     }
 
+    if (env.nodeEnv === "production" && !isEmailConfigured()) {
+      return next(
+        new AppError(
+          "Email service is not configured on the server yet. Please configure GOOGLE_EMAIL_WEBHOOK_URL or SMTP settings.",
+          503
+        )
+      );
+    }
+
     const user = await User.findOne({ email: email.trim().toLowerCase() });
     let devResetData = null;
     let emailSent = false;
@@ -369,6 +436,14 @@ router.post("/forgot-password", async (req, res, next) => {
           emailSent,
           ...(emailReason ? { emailReason } : {}),
         };
+      } else if (!emailSent) {
+        console.error(`[forgot-password] Reset email failed for ${user.email}: ${emailReason || "unknown"}`);
+        return next(
+          new AppError(
+            "Could not send the password reset email right now. Please try again later.",
+            502
+          )
+        );
       }
     }
 

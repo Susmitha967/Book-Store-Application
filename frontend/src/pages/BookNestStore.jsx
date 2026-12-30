@@ -9,7 +9,14 @@ import Icon from "../components/Icon.jsx";
 import booknestMark from "../assets/booknest-mark.svg";
 import { formatCurrency } from "../utils/currency.js";
 import { loadRazorpayScript } from "../utils/razorpay.js";
-import { signInWithGooglePopup } from "../utils/firebaseAuth.js";
+import {
+  confirmFirebasePasswordReset,
+  isFirebaseConfigured,
+  sendFirebasePasswordReset,
+  signInFirebaseEmailPassword,
+  signInWithGooglePopup,
+  syncFirebasePasswordAccount,
+} from "../utils/firebaseAuth.js";
 
 /** Password field with show/hide visibility toggle. */
 function PasswordInput({ id, label, autoComplete, value, onChange, minLength }) {
@@ -48,7 +55,9 @@ function AuthPage({ mode }) {
   const isSignup = mode === "signup";
   const isForgot = mode === "forgot";
   const isReset = mode === "reset";
-  const resetTokenFromUrl = isReset ? new URLSearchParams(window.location.search).get("token") || "" : "";
+  const searchParams = isReset ? new URLSearchParams(window.location.search) : null;
+  const resetTokenFromUrl = searchParams ? searchParams.get("token") || "" : "";
+  const firebaseOobCode = searchParams ? searchParams.get("oobCode") || "" : "";
   const [password, setPassword] = useState("");
   const [confirmPassword, setConfirmPassword] = useState("");
   const [feedback, setFeedback] = useState(null);
@@ -65,18 +74,29 @@ function AuthPage({ mode }) {
     const formData = new FormData(event.currentTarget);
 
     if (isForgot) {
+      const email = String(formData.get("email") || "").trim();
       setBusy(true);
       setFeedback(null);
       try {
-        const data = await requestBookApi("/api/auth/forgot-password", {
-          method: "POST",
-          body: { email: formData.get("email") },
-        });
-        setFeedback({
-          type: data.data?.emailSent === false ? "error" : "info",
-          message: data.message || "If an account exists for that email, a password reset link has been sent.",
-          resetUrl: data.data?.resetUrl || "",
-        });
+        if (isFirebaseConfigured) {
+          await sendFirebasePasswordReset(email);
+          setFeedback({
+            type: "info",
+            message:
+              "If this email is registered with Firebase Email/Password, a password reset link has been sent. Please check your inbox and spam folder.",
+          });
+        } else {
+          const data = await requestBookApi("/api/auth/forgot-password", {
+            method: "POST",
+            body: { email },
+            timeoutMs: 30000,
+          });
+          setFeedback({
+            type: data.data?.emailSent === false ? "error" : "info",
+            message: data.message || "If an account exists for that email, a password reset link has been sent.",
+            resetUrl: data.data?.resetUrl || "",
+          });
+        }
       } catch (error) {
         setFeedback({ type: "error", message: error instanceof Error ? error.message : "Could not send reset link." });
       } finally {
@@ -87,13 +107,22 @@ function AuthPage({ mode }) {
 
     if (isReset) {
       const token = String(formData.get("token") || resetTokenFromUrl).trim();
-      if (!token) {
+      if (!firebaseOobCode && !token) {
         setFeedback({ type: "error", message: "Reset token is missing. Open the link from your email again." });
         return;
       }
       setBusy(true);
       setFeedback(null);
       try {
+        if (firebaseOobCode) {
+          await confirmFirebasePasswordReset(firebaseOobCode, password);
+          setFeedback({
+            type: "info",
+            message: "Password updated! Sign in with your new password.",
+          });
+          window.setTimeout(() => window.location.assign("/login"), 1200);
+          return;
+        }
         await requestBookApi("/api/auth/reset-password", {
           method: "POST",
           body: { token, password },
@@ -107,17 +136,36 @@ function AuthPage({ mode }) {
       return;
     }
 
+    const email = String(formData.get("email") || "").trim();
+    const remember = formData.get("remember") === "on";
     const body = {
-      email: formData.get("email"),
+      email,
       password,
-      ...(isSignup ? { name: formData.get("name") } : { remember: formData.get("remember") === "on" }),
+      ...(isSignup ? { name: formData.get("name") } : { remember }),
     };
     setBusy(true);
     setFeedback(null);
     try {
       await requestBookApi(`/api/auth/${isSignup ? "signup" : "login"}`, { method: "POST", body });
+      await syncFirebasePasswordAccount(email, password);
       window.location.assign("/");
     } catch (error) {
+      if (!isSignup && isFirebaseConfigured && error?.status === 401) {
+        try {
+          const idToken = await signInFirebaseEmailPassword(email, password);
+          await requestBookApi("/api/auth/firebase-password-login", {
+            method: "POST",
+            body: { idToken, password, remember },
+          });
+          window.location.assign("/");
+          return;
+        } catch (firebaseErr) {
+          if (firebaseErr?.status && firebaseErr.status !== 401) {
+            setFeedback({ type: "error", message: firebaseErr.message || "Could not sign in." });
+            return;
+          }
+        }
+      }
       setFeedback({ type: "error", message: error instanceof Error ? error.message : "Could not sign in." });
     } finally {
       setBusy(false);
@@ -215,7 +263,7 @@ function AuthPage({ mode }) {
               </label>
             )}
 
-            {isReset && !resetTokenFromUrl && (
+            {isReset && !resetTokenFromUrl && !firebaseOobCode && (
               <label className="auth-field" htmlFor="reset-token">
                 <span>Reset token</span>
                 <input
@@ -1965,21 +2013,35 @@ function mapServerCart(serverItems = []) {
 }
 
 /** Credentialed fetch wrapper for BookNest API endpoints with unified error and 401 handling. */
-async function requestBookApi(path, { method = "GET", body, signal } = {}) {
+async function requestBookApi(path, { method = "GET", body, signal, timeoutMs } = {}) {
   let response;
+  const timeoutController = timeoutMs ? new AbortController() : null;
+  const timeoutId = timeoutController
+    ? window.setTimeout(() => timeoutController.abort(), timeoutMs)
+    : null;
+  const effectiveSignal = timeoutController
+    ? signal
+      ? AbortSignal.any([signal, timeoutController.signal])
+      : timeoutController.signal
+    : signal;
   try {
     response = await fetch(`${API_BASE_URL}${path}`, {
       method,
       headers: body ? { "Content-Type": "application/json" } : undefined,
       body: body ? JSON.stringify(body) : undefined,
       credentials: "include",
-      signal,
+      signal: effectiveSignal,
     });
   } catch (error) {
+    if (timeoutController?.signal.aborted && !signal?.aborted) {
+      throw new Error("The request timed out. Please try again in a moment.");
+    }
     if (error instanceof TypeError) {
       throw new Error("Could not reach the book API. Start the backend and check VITE_API_BASE_URL.");
     }
     throw error;
+  } finally {
+    if (timeoutId !== null) window.clearTimeout(timeoutId);
   }
 
   let data;
@@ -1992,7 +2054,12 @@ async function requestBookApi(path, { method = "GET", body, signal } = {}) {
   if (!response.ok) {
     const err = new Error(data.message || "The book request could not be completed.");
     err.status = response.status;
-    if (response.status === 401 && !path.startsWith("/api/auth/login") && !path.startsWith("/api/auth/signup")) {
+    if (
+      response.status === 401 &&
+      !path.startsWith("/api/auth/login") &&
+      !path.startsWith("/api/auth/signup") &&
+      !path.startsWith("/api/auth/firebase-password-login")
+    ) {
       unauthorizedHandler?.(err.message);
     }
     throw err;
